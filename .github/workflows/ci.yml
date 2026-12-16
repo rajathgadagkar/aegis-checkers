@@ -1,0 +1,70 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ ubuntu-latest, macos-latest, windows-latest ]
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build with CMake
+        run: |
+          cmake -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --config Release --parallel
+
+      - name: Run CTest unit, perft & TB suite
+        run: ctest --test-dir build -C Release --output-on-failure
+
+      - name: Run benchmark & UCI smoke test
+        shell: bash
+        run: |
+          if [ -x ./build/Release/aegis-checkers.exe ]; then
+            BIN=./build/Release/aegis-checkers.exe
+          else
+            BIN=./build/aegis-checkers
+          fi
+          "$BIN" bench 10
+          printf "uci\nisready\nposition startpos moves 11-15 23-19\ngo depth 8\nquit\n" | "$BIN" | grep "bestmove " > /dev/null
+          {
+            printf "uci\nsetoption name OwnBook value false\nposition startpos\ngo infinite\nisready\n"
+            sleep 0.2
+            printf "stop\nquit\n"
+          } | "$BIN" | grep "bestmove " > /dev/null
+
+  sanitizers:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: ASan + UBSan test suite
+        run: |
+          cmake -B build-asan -DCMAKE_BUILD_TYPE=RelWithDebInfo -DAEGIS_NATIVE=OFF -DAEGIS_LTO=OFF \
+            -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer"
+          cmake --build build-asan --parallel
+          ctest --test-dir build-asan --output-on-failure
+
+      - name: TSan (Threads=4 SMP + UCI go infinite/stop)
+        run: |
+          cmake -B build-tsan -DCMAKE_BUILD_TYPE=RelWithDebInfo -DAEGIS_NATIVE=OFF -DAEGIS_LTO=OFF \
+            -DCMAKE_CXX_FLAGS="-fsanitize=thread -fno-omit-frame-pointer"
+          cmake --build build-tsan --parallel
+          setarch "$(uname -m)" -R ./build-tsan/aegis-tests
+          {
+            printf "uci\nsetoption name OwnBook value false\nsetoption name Threads value 4\nposition startpos\ngo infinite\nisready\n"
+            sleep 0.2
+            printf "stop\nquit\n"
+          } | setarch "$(uname -m)" -R ./build-tsan/aegis-checkers | grep "bestmove " > /dev/null

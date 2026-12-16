@@ -1,0 +1,201 @@
+#include "bitboard.hpp"
+#include "board.hpp"
+#include "book.hpp"
+#include "eval.hpp"
+#include "movegen.hpp"
+#include "nnue.hpp"
+#include "search.hpp"
+#include "tb.hpp"
+#include "zobrist.hpp"
+
+#include <cstdlib>
+#include <iostream>
+#include <string>
+
+using namespace checkers;
+
+static int g_passed = 0;
+static int g_failed = 0;
+
+#define CHECK(cond, msg)                                                      \
+    do {                                                                      \
+        if (cond) {                                                           \
+            ++g_passed;                                                       \
+        } else {                                                              \
+            ++g_failed;                                                       \
+            std::cerr << "[FAIL] " << (msg) << " (" << __FILE__ << ":"        \
+                      << __LINE__ << ")\n";                                   \
+        }                                                                     \
+    } while (0)
+
+int main() {
+    bb::init();
+    zobrist::init();
+    book::init();
+    tb::init();
+
+    // 1. Perft exactness (OEIS A005163 / English Draughts)
+    {
+        Board b;
+        CHECK(perft(b, 1) == 7ULL,       "perft(1) == 7");
+        CHECK(perft(b, 2) == 49ULL,      "perft(2) == 49");
+        CHECK(perft(b, 3) == 302ULL,     "perft(3) == 302");
+        CHECK(perft(b, 4) == 1469ULL,    "perft(4) == 1469");
+        CHECK(perft(b, 5) == 7361ULL,    "perft(5) == 7361");
+        CHECK(perft(b, 6) == 36768ULL,   "perft(6) == 36768");
+        CHECK(perft(b, 7) == 179740ULL,  "perft(7) == 179740");
+        CHECK(perft(b, 8) == 845931ULL,  "perft(8) == 845931");
+    }
+
+    // 2. 180-degree color-flip symmetry
+    {
+        for (int s = 0; s < 32; ++s) {
+            Bitboard b1 = sq_bb(static_cast<Square>(s));
+            CHECK(flip_bb(b1) == sq_bb(flip_sq(static_cast<Square>(s))), "flip_bb matches flip_sq");
+        }
+        CHECK(flip_bb(BB_BLACK_START) == BB_WHITE_START, "flip_bb(BLACK_START) == WHITE_START");
+    }
+
+    // 3. Mandatory capture & multi-jump rules
+    {
+        Board b;
+        // Black man on 10, White men on 14 and 22 -> must double-jump 10x17x26
+        CHECK(b.set_fen("B:W14,22:B10"), "parse double-jump FEN");
+        MoveList list;
+        generate_moves(b, list);
+        CHECK(list.count == 1, "exactly 1 forced double-jump");
+        CHECK(list[0].is_capture(), "move is capture");
+        CHECK(list[0].path_len == 2, "double-jump has 2 hops");
+        CHECK(list[0].to_pdn() == "10x17x26", "PDN is 10x17x26");
+        CHECK(popcount(list[0].captured) == 2, "2 pieces captured");
+    }
+
+    // 4. Crowning immediately ends turn (WCDF rule)
+    {
+        Board b;
+        // Black man on 22, White men on 26 and 27 -> jumps 22x31 and promotes;
+        // must NOT continue jumping backward over 27 to 24!
+        CHECK(b.set_fen("B:W26,27:B22"), "parse crowning-stops-jump FEN");
+        MoveList list;
+        generate_moves(b, list);
+        CHECK(list.count == 1, "crowning stops multi-jump");
+        CHECK(list[0].is_promo(), "move is promotion");
+        CHECK(list[0].path_len == 1, "single hop onto king row");
+        CHECK(list[0].to_pdn() == "22x31", "PDN is 22x31");
+    }
+
+    // 5. King 4-jump diamond returning to starting square
+    {
+        Board b;
+        // Black king on 10, White men on 14, 15, 22, 23 (actually 14, 22, 23, 15 -> 10x17x26x19x10)
+        // Let's verify squares: 10(r2,c3) -> over 14(r3,c2) to 17(r4,c1) -> over 22(r5,c2) to 26(r6,c3)
+        // -> over 23(r5,c4) to 19(r4,c5) -> over 15(r3,c4) back to 10(r2,c3)!
+        CHECK(b.set_fen("B:W14,15,22,23:BK10"), "parse king diamond FEN");
+        MoveList list;
+        generate_moves(b, list);
+        CHECK(list.count == 2, "2 four-jump diamond loops (CW and CCW)");
+        CHECK(list[0].path_len == 4 && list[0].to == 9, "king returns to sq 10 after 4 jumps");
+    }
+
+    // 6. Incremental Zobrist hash parity over make/unmake
+    {
+        Board b;
+        b.set_startpos();
+        MoveList list;
+        generate_moves(b, list);
+        bool hash_ok = true;
+        for (int i = 0; i < list.count; ++i) {
+            uint64_t h0 = b.hash();
+            b.make_move(list[i]);
+            uint64_t h_inc = b.hash();
+            b.recompute_hashes();
+            if (h_inc != b.hash()) hash_ok = false;
+            b.unmake_move();
+            if (b.hash() != h0) hash_ok = false;
+        }
+        CHECK(hash_ok, "incremental Zobrist hash exact parity");
+    }
+
+    // 7. FEN roundtrip
+    {
+        Board b;
+        std::string fen = "W:WK1,14,22:B5,K19,27";
+        CHECK(b.set_fen(fen), "set_fen succeeds");
+        CHECK(b.to_fen() == fen, "FEN roundtrip exact match");
+    }
+
+    // 8. Exact Retrograde Tablebase verification
+    {
+        CHECK(tb::max_pieces() >= 3, "at least 3-piece TB loaded");
+
+        // 1K vs 1K in center is a theoretical DRAW
+        Board b;
+        b.set_fen("B:WK19:BK14");
+        CHECK(tb::probe(b) == tb::WDL_DRAW, "1K vs 1K center is exact TB DRAW");
+
+        // 1K vs 1K where Black immediately jumps White's king -> WIN
+        b.set_fen("B:WK14:BK10");
+        CHECK(tb::probe(b) == tb::WDL_WIN, "1K vs 1K immediate capture is exact TB WIN");
+
+        // 2K vs 1K (Black 2K on 14, 15 vs White 1K on 1) -> WIN
+        b.set_fen("B:WK1:BK14,K15");
+        CHECK(tb::probe(b) == tb::WDL_WIN, "2K vs 1K is exact TB WIN");
+
+        // Symmetric: White to move with 1K vs 2K -> LOSS
+        b.set_fen("W:WK1:BK14,K15");
+        CHECK(tb::probe(b) == tb::WDL_LOSS, "1K vs 2K (White to move) is exact TB LOSS");
+
+        if (tb::max_pieces() >= 4) {
+            // 3K vs 1K -> WIN
+            b.set_fen("B:WK4:BK14,K15,K18");
+            CHECK(tb::probe(b) == tb::WDL_WIN, "3K vs 1K is exact TB WIN (4-piece)");
+        }
+    }
+
+    // 9. Opening book probe & opening name detection
+    {
+        Board b;
+        b.set_startpos();
+        Move bm;
+        CHECK(book::probe(b, bm), "opening book probes startpos");
+        Move m1, m2;
+        CHECK(b.parse_move("11-15", m1), "parse 11-15");
+        b.make_move(m1);
+        CHECK(b.parse_move("22-18", m2), "parse 22-18");
+        b.make_move(m2);
+        CHECK(book::opening_name(b) == "Single Corner", "detects Single Corner opening");
+    }
+
+    // 10. Search, Multi-PV, Lazy SMP & Exact Solver
+    {
+        Searcher s(8, 2);
+        Board b;
+        b.set_startpos();
+        book::set_enabled(false);
+
+        SearchLimits lim;
+        lim.max_depth = 8;
+        lim.silent = true;
+        SearchResult r = s.search(b, lim);
+        CHECK(!r.best_move.is_null(), "Lazy SMP 2-thread search returns valid move");
+        CHECK(r.depth == 8, "search reached depth 8");
+        CHECK(r.nodes > 100, "search visited nodes");
+
+        // Multi-PV
+        s.set_threads(1);
+        s.set_multipv(3);
+        SearchResult mpv = s.search(b, lim);
+        CHECK(mpv.multipv.size() == 3, "Multi-PV returns 3 distinct lines");
+
+        // Exact solver on a tactical winning endgame
+        s.set_multipv(1);
+        Board endg;
+        endg.set_fen("B:WK1:BK14,K15");
+        SolverResult sr = s.solve(endg, 20, 2000);
+        CHECK(sr.outcome == tb::WDL_WIN, "exact solver proves 2K vs 1K WIN");
+        CHECK(!sr.best_move.is_null(), "exact solver returns winning move");
+    }
+
+    std::cout << "AegisCheckers Test Suite: " << g_passed << " passed, " << g_failed << " failed.\n";
+    return g_failed == 0 ? 0 : 1;
+}

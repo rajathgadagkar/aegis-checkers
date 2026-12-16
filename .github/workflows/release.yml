@@ -1,0 +1,138 @@
+name: Release Binaries
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag name (e.g. v1.0.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: windows-x86_64-avx2
+            os: windows-latest
+            cmake_args: -DAEGIS_NATIVE=OFF -DAEGIS_ARCH=avx2
+            ext: .exe
+            archive: zip
+            run_tests: true
+          - name: windows-x86_64-portable
+            os: windows-latest
+            cmake_args: -DAEGIS_NATIVE=OFF
+            ext: .exe
+            archive: zip
+            run_tests: true
+          - name: macos-arm64
+            os: macos-latest
+            cmake_args: -DAEGIS_NATIVE=OFF
+            ext: ""
+            archive: tar.gz
+            run_tests: true
+          - name: macos-x86_64
+            os: macos-latest
+            cmake_args: -DAEGIS_NATIVE=OFF -DCMAKE_OSX_ARCHITECTURES=x86_64
+            ext: ""
+            archive: tar.gz
+            run_tests: false
+          - name: linux-x86_64-avx2
+            os: ubuntu-latest
+            cmake_args: -DAEGIS_NATIVE=OFF -DAEGIS_ARCH=avx2
+            ext: ""
+            archive: tar.gz
+            run_tests: true
+          - name: linux-x86_64-portable
+            os: ubuntu-latest
+            cmake_args: -DAEGIS_NATIVE=OFF -DAEGIS_ARCH=x86-64-v2
+            ext: ""
+            archive: tar.gz
+            run_tests: true
+          - name: linux-arm64
+            os: ubuntu-24.04-arm
+            cmake_args: -DAEGIS_NATIVE=OFF
+            ext: ""
+            archive: tar.gz
+            run_tests: true
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure & Build
+        run: |
+          cmake -B build -DCMAKE_BUILD_TYPE=Release ${{ matrix.cmake_args }}
+          cmake --build build --config Release --parallel
+
+      - name: Verify Test Suite
+        if: matrix.run_tests
+        run: ctest --test-dir build -C Release --output-on-failure
+
+      - name: Package Release Archive
+        shell: bash
+        run: |
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          PKG="aegis-checkers-${TAG}-${{ matrix.name }}"
+          mkdir -p "dist/${PKG}/networks" "dist/${PKG}/tablebases"
+
+          if [ -f "build/Release/aegis-checkers${{ matrix.ext }}" ]; then
+            cp "build/Release/aegis-checkers${{ matrix.ext }}" "dist/${PKG}/aegis-checkers${{ matrix.ext }}"
+            cp "build/Release/aegis-tbgen${{ matrix.ext }}" "dist/${PKG}/aegis-tbgen${{ matrix.ext }}"
+          else
+            cp "build/aegis-checkers${{ matrix.ext }}" "dist/${PKG}/aegis-checkers${{ matrix.ext }}"
+            cp "build/aegis-tbgen${{ matrix.ext }}" "dist/${PKG}/aegis-tbgen${{ matrix.ext }}"
+          fi
+
+          if [ -f "networks/aegis-ck-v1.nnue" ]; then
+            cp "networks/aegis-ck-v1.nnue" "dist/${PKG}/networks/"
+          fi
+          if [ -f "tablebases/aegis-4pc.tb" ]; then
+            cp "tablebases/aegis-4pc.tb" "dist/${PKG}/tablebases/"
+          fi
+          cp README.md LICENSE "dist/${PKG}/"
+
+          mkdir -p artifacts
+          if [ "${{ matrix.archive }}" = "zip" ]; then
+            (cd dist && 7z a "../artifacts/${PKG}.zip" "${PKG}")
+          else
+            tar -C dist -czf "artifacts/${PKG}.tar.gz" "${PKG}"
+          fi
+
+      - name: Upload Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: artifacts/*
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download All Release Archives
+        uses: actions/download-artifact@v4
+        with:
+          path: release-files
+          merge-multiple: true
+
+      - name: Generate SHA256 Checksums
+        shell: bash
+        run: |
+          cd release-files
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event.inputs.tag || github.ref_name }}
+          generate_release_notes: true
+          files: release-files/*

@@ -1,0 +1,141 @@
+#pragma once
+
+#include "board.hpp"
+#include "tb.hpp"
+#include "tt.hpp"
+#include "types.hpp"
+
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <thread>
+#include <vector>
+
+namespace checkers {
+
+struct SearchLimits {
+    int max_depth = 64;
+    int movetime_ms = 0;
+    uint64_t max_nodes = 0;
+    int btime_ms = 0;
+    int wtime_ms = 0;
+    int binc_ms = 0;
+    int winc_ms = 0;
+    bool infinite = false;
+    bool silent = false;
+};
+
+struct PVLine {
+    int score = 0;
+    int depth = 0;
+    int seldepth = 0;
+    std::vector<Move> moves;
+};
+
+struct SearchResult {
+    Move best_move = Move::null_move();
+    int score = 0;
+    int depth = 0;
+    int seldepth = 0;
+    uint64_t nodes = 0;
+    uint64_t tbhits = 0;
+    int64_t elapsed_ms = 0;
+    std::vector<Move> pv;
+    std::vector<PVLine> multipv;
+    tb::WDL root_tb = tb::WDL_UNKNOWN;
+};
+
+struct SolverResult {
+    tb::WDL outcome = tb::WDL_UNKNOWN;
+    Move best_move = Move::null_move();
+    int depth = 0;
+    uint64_t nodes = 0;
+    uint64_t tbhits = 0;
+    int64_t elapsed_ms = 0;
+    std::vector<Move> pv;
+};
+
+using InfoCallback = std::function<void(const std::string&)>;
+
+class Searcher {
+public:
+    explicit Searcher(size_t tt_mb = 32, int threads = 1);
+    ~Searcher();
+
+    void set_tt_size(size_t mb);
+    void set_threads(int threads);
+    void set_multipv(int n);
+    void set_rule40(bool enabled);
+    void set_move_overhead(int ms);
+    void set_info_callback(InfoCallback cb);
+    void clear_tt();
+    void stop();
+
+    SearchResult search(Board& root, const SearchLimits& limits);
+
+    // Exact WDL Proof Solver anchored by retrograde tablebases
+    SolverResult solve(Board& root, int max_depth = 40, int movetime_ms = 10000);
+
+private:
+    struct Worker {
+        int id = 0;
+        std::atomic<uint64_t> nodes{0};
+        std::atomic<uint64_t> tbhits{0};
+        int seldepth = 0;
+
+        Move killers[MAX_PLY][2]{};
+        Move countermoves[32][32]{};
+        int16_t history[COLOR_NB][32][32]{};
+        int16_t corr_hist[COLOR_NB][4096]{};
+        Move pv_table[MAX_PLY][MAX_PLY]{};
+        int pv_len[MAX_PLY]{};
+        int static_eval_stack[MAX_PLY]{};
+        Move move_stack[MAX_PLY]{};
+
+        // Per-worker root result for Lazy SMP voting
+        Move best_move = Move::null_move();
+        int best_score = 0;
+        int completed_depth = 0;
+        std::vector<Move> best_pv;
+    };
+
+    int negamax(Worker& w, Board& b, int depth, int alpha, int beta, int ply, bool cut_node,
+                const std::vector<Move>* excluded_root_moves = nullptr);
+    int qsearch(Worker& w, Board& b, int alpha, int beta, int ply);
+
+    void check_time(Worker& w);
+    bool should_stop() const;
+    void emit_info(const std::string& line) const;
+    void worker_loop(int worker_idx);
+
+    TranspositionTable tt_;
+    int num_threads_ = 1;
+    int multipv_ = 1;
+    bool rule40_ = true;
+    int move_overhead_ms_ = 25;
+    InfoCallback info_cb_;
+
+    std::atomic<bool> stop_flag_{false};
+    std::chrono::steady_clock::time_point start_time_;
+    int64_t soft_limit_ms_ = 0;
+    int64_t hard_limit_ms_ = 0;
+    uint64_t node_limit_ = 0;
+
+    // Persistent Lazy SMP helper thread pool
+    std::vector<std::unique_ptr<Worker>> workers_;
+    std::vector<std::thread> helper_threads_;
+    std::mutex pool_mtx_;
+    std::condition_variable pool_cv_;
+    std::condition_variable done_cv_;
+    bool pool_exit_ = false;
+    uint64_t search_epoch_ = 0;
+    int active_helpers_ = 0;
+    Board helper_root_;
+    int helper_max_depth_ = 64;
+};
+
+} // namespace checkers
