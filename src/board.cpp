@@ -305,6 +305,21 @@ void Board::unmake_move() {
     side_ = st.side;
 }
 
+void Board::make_null_move() {
+    if (history_len_ < MAX_HISTORY) {
+        history_[history_len_++] = UndoState{
+            bp_, wp_, kings_, hash_, man_hash_, king_hash_, quiet_plies_, side_
+        };
+    }
+    side_ = ~side_;
+    hash_ ^= zobrist::SIDE_KEY;
+    quiet_plies_ = 0;
+}
+
+void Board::unmake_null_move() {
+    unmake_move();
+}
+
 bool Board::is_repetition(int search_ply) const {
     if (quiet_plies_ < 4 || history_len_ < 4) return false;
     int lookback = std::min(quiet_plies_, history_len_);

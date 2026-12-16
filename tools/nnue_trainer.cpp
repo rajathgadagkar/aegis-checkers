@@ -355,19 +355,19 @@ int main(int argc, char** argv) {
             float step_lr = static_cast<float>(cur_lr) * std::sqrt(bc2) / bc1;
 
             auto adam_upd = [&](std::vector<float>& w, std::vector<float>& m, std::vector<float>& v,
-                                const std::vector<float>& g, float clip) {
+                                const std::vector<float>& g, float clip, float wd) {
                 for (size_t i = 0; i < w.size(); ++i) {
                     m[i] = beta1 * m[i] + (1.0f - beta1) * g[i];
                     v[i] = beta2 * v[i] + (1.0f - beta2) * g[i] * g[i];
-                    w[i] -= step_lr * m[i] / (std::sqrt(v[i]) + eps);
+                    w[i] -= step_lr * (m[i] / (std::sqrt(v[i]) + eps) + wd * w[i]);
                     w[i] = std::clamp(w[i], -clip, clip);
                 }
             };
 
-            adam_upd(ft_w,  ft_m,  ft_v,  g_ft_w,  1.98f);
-            adam_upd(ft_b,  ft_bm, ft_bv, g_ft_b,  1.98f);
-            adam_upd(out_w, out_m, out_v, g_out_w, 1.98f);
-            adam_upd(out_b, out_bm, out_bv, g_out_b, 8.0f);
+            adam_upd(ft_w,  ft_m,  ft_v,  g_ft_w,  1.98f, 1e-4f);
+            adam_upd(ft_b,  ft_bm, ft_bv, g_ft_b,  1.98f, 0.0f);
+            adam_upd(out_w, out_m, out_v, g_out_w, 1.98f, 1e-4f);
+            adam_upd(out_b, out_bm, out_bv, g_out_b, 8.0f, 0.0f);
         }
 
         // Accumulate SWA over last 5 epochs

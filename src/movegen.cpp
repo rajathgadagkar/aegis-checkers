@@ -151,14 +151,8 @@ void generate_quiets(const Board& b, MoveList& list) {
         while (movers) {
             Square from = pop_lsb(movers);
             Square to = static_cast<Square>(bb::STEP[from][dir]);
-            Move m;
-            m.from = from;
-            m.to = to;
-            m.path_len = 0;
-            m.captured = 0;
             bool promo = check_promo && ((sq_bb(to) & promo_rank) != 0);
-            m.flags = promo ? FLAG_PROMO : 0;
-            list.push(m);
+            list.emplace_quiet(from, to, promo);
         }
     };
 

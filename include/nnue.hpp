@@ -36,6 +36,7 @@ struct AccDelta {
     Square to = 0;
     bool was_king = false;
     bool becomes_king = false;
+    bool is_null = false;
     Bitboard cap_men = 0;
     Bitboard cap_kings = 0;
 };
@@ -57,6 +58,7 @@ struct AccumulatorStack {
         if (ply + 1 >= MAX_PLY + 2) return;
         AccEntry& child = entries[ply + 1];
         child.dirty = true;
+        child.delta.is_null = false;
         child.delta.mover = b_before.side_to_move();
         child.delta.from = m.from;
         child.delta.to = m.to;
@@ -64,6 +66,14 @@ struct AccumulatorStack {
         child.delta.becomes_king = child.delta.was_king || m.is_promo();
         child.delta.cap_men = m.captured & ~b_before.kings();
         child.delta.cap_kings = m.captured & b_before.kings();
+    }
+
+    // O(1) lazy dirty push for null move (board pieces unchanged)
+    inline void push_null(int ply) {
+        if (ply + 1 >= MAX_PLY + 2) return;
+        AccEntry& child = entries[ply + 1];
+        child.dirty = true;
+        child.delta.is_null = true;
     }
 
     // Lazy refresh from nearest clean ancestor + SIMD SCReLU evaluation

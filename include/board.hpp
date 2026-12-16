@@ -33,6 +33,8 @@ public:
 
     void make_move(const Move& m);
     void unmake_move();
+    void make_null_move();
+    void unmake_null_move();
 
     // Accessors
     Bitboard bp() const { return bp_; }

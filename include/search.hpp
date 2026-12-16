@@ -99,6 +99,8 @@ private:
         int pv_len[MAX_PLY]{};
         int static_eval_stack[MAX_PLY]{};
         Move move_stack[MAX_PLY]{};
+        uint64_t root_nodes[32][32]{};
+        bool root_tb_fighting = false;
         nnue::AccumulatorStack acc_stack;
 
         // Per-worker root result for Lazy SMP voting
@@ -110,6 +112,7 @@ private:
 
     inline int eval_pos(Worker& w, const Board& b, int ply);
     int negamax(Worker& w, Board& b, int depth, int alpha, int beta, int ply, bool cut_node,
+                bool allow_null = true,
                 const std::vector<Move>* excluded_root_moves = nullptr,
                 Move excluded_move = Move::null_move());
     int qsearch(Worker& w, Board& b, int alpha, int beta, int ply);

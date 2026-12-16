@@ -47,7 +47,7 @@ struct Move {
     uint8_t path_len = 0; // 0 for quiet move, >=1 for captures (number of hops)
     uint8_t flags = 0;
     uint32_t captured = 0; // bitmask of captured enemy squares
-    uint8_t path[12] = {}; // landing squares for each hop (path[path_len - 1] == to)
+    uint8_t path[12];      // landing squares for each hop (only valid for 0..path_len-1)
 
     constexpr bool is_null() const { return from == 0 && to == 0 && flags == 0 && captured == 0; }
     constexpr bool is_capture() const { return (flags & FLAG_CAPTURE) != 0; }
@@ -108,6 +108,16 @@ struct MoveList {
     void push(const Move& m) {
         if (count < MAX_MOVES) {
             moves[count++] = m;
+        }
+    }
+    inline void emplace_quiet(Square from, Square to, bool promo) {
+        if (count < MAX_MOVES) {
+            Move& m = moves[count++];
+            m.from = from;
+            m.to = to;
+            m.path_len = 0;
+            m.flags = promo ? FLAG_PROMO : 0;
+            m.captured = 0;
         }
     }
     bool empty() const { return count == 0; }

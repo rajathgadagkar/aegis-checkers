@@ -24,16 +24,22 @@ std::string g_path;
 
 inline void add_feature(int16_t* acc, const int16_t* w, int hid) {
 #if defined(__AVX2__)
-    for (int i = 0; i < hid; i += 16) {
-        __m256i a = _mm256_load_si256(reinterpret_cast<const __m256i*>(acc + i));
-        __m256i b = _mm256_load_si256(reinterpret_cast<const __m256i*>(w + i));
-        _mm256_store_si256(reinterpret_cast<__m256i*>(acc + i), _mm256_add_epi16(a, b));
+    for (int i = 0; i < hid; i += 32) {
+        __m256i a0 = _mm256_load_si256(reinterpret_cast<const __m256i*>(acc + i));
+        __m256i b0 = _mm256_load_si256(reinterpret_cast<const __m256i*>(w + i));
+        __m256i a1 = _mm256_load_si256(reinterpret_cast<const __m256i*>(acc + i + 16));
+        __m256i b1 = _mm256_load_si256(reinterpret_cast<const __m256i*>(w + i + 16));
+        _mm256_store_si256(reinterpret_cast<__m256i*>(acc + i), _mm256_add_epi16(a0, b0));
+        _mm256_store_si256(reinterpret_cast<__m256i*>(acc + i + 16), _mm256_add_epi16(a1, b1));
     }
 #elif defined(__ARM_NEON) || defined(__aarch64__)
-    for (int i = 0; i < hid; i += 8) {
-        int16x8_t a = vld1q_s16(acc + i);
-        int16x8_t b = vld1q_s16(w + i);
-        vst1q_s16(acc + i, vaddq_s16(a, b));
+    for (int i = 0; i < hid; i += 16) {
+        int16x8_t a0 = vld1q_s16(acc + i);
+        int16x8_t b0 = vld1q_s16(w + i);
+        int16x8_t a1 = vld1q_s16(acc + i + 8);
+        int16x8_t b1 = vld1q_s16(w + i + 8);
+        vst1q_s16(acc + i, vaddq_s16(a0, b0));
+        vst1q_s16(acc + i + 8, vaddq_s16(a1, b1));
     }
 #else
     for (int i = 0; i < hid; ++i) {
@@ -44,16 +50,22 @@ inline void add_feature(int16_t* acc, const int16_t* w, int hid) {
 
 inline void sub_feature(int16_t* acc, const int16_t* w, int hid) {
 #if defined(__AVX2__)
-    for (int i = 0; i < hid; i += 16) {
-        __m256i a = _mm256_load_si256(reinterpret_cast<const __m256i*>(acc + i));
-        __m256i b = _mm256_load_si256(reinterpret_cast<const __m256i*>(w + i));
-        _mm256_store_si256(reinterpret_cast<__m256i*>(acc + i), _mm256_sub_epi16(a, b));
+    for (int i = 0; i < hid; i += 32) {
+        __m256i a0 = _mm256_load_si256(reinterpret_cast<const __m256i*>(acc + i));
+        __m256i b0 = _mm256_load_si256(reinterpret_cast<const __m256i*>(w + i));
+        __m256i a1 = _mm256_load_si256(reinterpret_cast<const __m256i*>(acc + i + 16));
+        __m256i b1 = _mm256_load_si256(reinterpret_cast<const __m256i*>(w + i + 16));
+        _mm256_store_si256(reinterpret_cast<__m256i*>(acc + i), _mm256_sub_epi16(a0, b0));
+        _mm256_store_si256(reinterpret_cast<__m256i*>(acc + i + 16), _mm256_sub_epi16(a1, b1));
     }
 #elif defined(__ARM_NEON) || defined(__aarch64__)
-    for (int i = 0; i < hid; i += 8) {
-        int16x8_t a = vld1q_s16(acc + i);
-        int16x8_t b = vld1q_s16(w + i);
-        vst1q_s16(acc + i, vsubq_s16(a, b));
+    for (int i = 0; i < hid; i += 16) {
+        int16x8_t a0 = vld1q_s16(acc + i);
+        int16x8_t b0 = vld1q_s16(w + i);
+        int16x8_t a1 = vld1q_s16(acc + i + 8);
+        int16x8_t b1 = vld1q_s16(w + i + 8);
+        vst1q_s16(acc + i, vsubq_s16(a0, b0));
+        vst1q_s16(acc + i + 8, vsubq_s16(a1, b1));
     }
 #else
     for (int i = 0; i < hid; ++i) {
@@ -62,22 +74,30 @@ inline void sub_feature(int16_t* acc, const int16_t* w, int hid) {
 #endif
 }
 
-// Single-pass fused sub+add: dst[i] = src[i] - w_rem[i] + w_add[i]
+// Single-pass 2x-unrolled fused sub+add: dst[i] = src[i] - w_rem[i] + w_add[i]
 inline void sub_add_feature(int16_t* dst, const int16_t* src,
                             const int16_t* w_rem, const int16_t* w_add, int hid) {
 #if defined(__AVX2__)
-    for (int i = 0; i < hid; i += 16) {
-        __m256i s = _mm256_load_si256(reinterpret_cast<const __m256i*>(src + i));
-        __m256i r = _mm256_load_si256(reinterpret_cast<const __m256i*>(w_rem + i));
-        __m256i a = _mm256_load_si256(reinterpret_cast<const __m256i*>(w_add + i));
-        _mm256_store_si256(reinterpret_cast<__m256i*>(dst + i), _mm256_add_epi16(_mm256_sub_epi16(s, r), a));
+    for (int i = 0; i < hid; i += 32) {
+        __m256i s0 = _mm256_load_si256(reinterpret_cast<const __m256i*>(src + i));
+        __m256i r0 = _mm256_load_si256(reinterpret_cast<const __m256i*>(w_rem + i));
+        __m256i a0 = _mm256_load_si256(reinterpret_cast<const __m256i*>(w_add + i));
+        __m256i s1 = _mm256_load_si256(reinterpret_cast<const __m256i*>(src + i + 16));
+        __m256i r1 = _mm256_load_si256(reinterpret_cast<const __m256i*>(w_rem + i + 16));
+        __m256i a1 = _mm256_load_si256(reinterpret_cast<const __m256i*>(w_add + i + 16));
+        _mm256_store_si256(reinterpret_cast<__m256i*>(dst + i), _mm256_add_epi16(_mm256_sub_epi16(s0, r0), a0));
+        _mm256_store_si256(reinterpret_cast<__m256i*>(dst + i + 16), _mm256_add_epi16(_mm256_sub_epi16(s1, r1), a1));
     }
 #elif defined(__ARM_NEON) || defined(__aarch64__)
-    for (int i = 0; i < hid; i += 8) {
-        int16x8_t s = vld1q_s16(src + i);
-        int16x8_t r = vld1q_s16(w_rem + i);
-        int16x8_t a = vld1q_s16(w_add + i);
-        vst1q_s16(dst + i, vaddq_s16(vsubq_s16(s, r), a));
+    for (int i = 0; i < hid; i += 16) {
+        int16x8_t s0 = vld1q_s16(src + i);
+        int16x8_t r0 = vld1q_s16(w_rem + i);
+        int16x8_t a0 = vld1q_s16(w_add + i);
+        int16x8_t s1 = vld1q_s16(src + i + 8);
+        int16x8_t r1 = vld1q_s16(w_rem + i + 8);
+        int16x8_t a1 = vld1q_s16(w_add + i + 8);
+        vst1q_s16(dst + i, vaddq_s16(vsubq_s16(s0, r0), a0));
+        vst1q_s16(dst + i + 8, vaddq_s16(vsubq_s16(s1, r1), a1));
     }
 #else
     for (int i = 0; i < hid; ++i) {
@@ -189,6 +209,13 @@ void refresh_full(const Board& b, int16_t* acc_b, int16_t* acc_w) {
 void apply_delta(const AccEntry& parent, AccEntry& child) {
     const int hid = g_net->hidden_size;
     const AccDelta& d = child.delta;
+    if (d.is_null) {
+        std::memcpy(child.acc[BLACK], parent.acc[BLACK], static_cast<size_t>(hid) * sizeof(int16_t));
+        std::memcpy(child.acc[WHITE], parent.acc[WHITE], static_cast<size_t>(hid) * sizeof(int16_t));
+        child.dirty = false;
+        return;
+    }
+
     const PieceType pt_from = d.was_king ? KING : MAN;
     const PieceType pt_to   = d.becomes_king ? KING : MAN;
     const Color opp = ~d.mover;

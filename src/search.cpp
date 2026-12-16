@@ -264,6 +264,7 @@ int Searcher::qsearch(Worker& w, Board& b, int alpha, int beta, int ply) {
 }
 
 int Searcher::negamax(Worker& w, Board& b, int depth, int alpha, int beta, int ply, bool cut_node,
+                      bool allow_null,
                       const std::vector<Move>* excluded_root_moves,
                       Move excluded_move) {
     if (ply < MAX_PLY) w.pv_len[ply] = 0;
@@ -290,15 +291,18 @@ int Searcher::negamax(Worker& w, Board& b, int depth, int alpha, int beta, int p
     }
 
     // Exact Retrograde Tablebase Probe (in-search)
+    // In TB Fighting Draw / Swindle mode (root already TB draw/loss), let NNUE rank non-losing lines!
     if (!is_root && !has_excluded && b.piece_count() <= tb::max_pieces()) {
         tb::WDL wdl = tb::probe(b);
         if (wdl != tb::WDL_UNKNOWN) {
             w.tbhits.store(w.tbhits.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
-            int tb_score = tb::wdl_to_score(wdl, ply);
-            if (wdl == tb::WDL_WIN || wdl == tb::WDL_LOSS) {
-                tb_score += std::clamp(eval::material_balance(b) / 32, -20, 20);
+            if (!(w.root_tb_fighting && wdl == tb::WDL_DRAW && ply <= 2)) {
+                int tb_score = tb::wdl_to_score(wdl, ply);
+                if (wdl == tb::WDL_WIN || wdl == tb::WDL_LOSS) {
+                    tb_score += std::clamp(eval::material_balance(b) / 32, -20, 20);
+                }
+                return tb_score;
             }
-            return tb_score;
         }
     }
 
@@ -332,7 +336,7 @@ int Searcher::negamax(Worker& w, Board& b, int depth, int alpha, int beta, int p
     int static_eval = std::clamp(raw_eval + corr, -SCORE_TB_WIN_IN_MAX + 1, SCORE_TB_WIN_IN_MAX - 1);
     w.static_eval_stack[ply] = static_eval;
 
-    // TT-Score Static Eval Refinement (tightens eval for RFP/Razoring/Futility)
+    // TT-Score Static Eval Refinement (tightens eval for RFP/Razoring/Futility/NMP)
     int eval = static_eval;
     if (tte.hit && std::abs(tte.score) < SCORE_TB_WIN_IN_MAX) {
         if (tte.bound == BOUND_EXACT ||
@@ -343,10 +347,11 @@ int Searcher::negamax(Worker& w, Board& b, int depth, int alpha, int beta, int p
     }
 
     const bool improving = !in_capture && ply >= 2 && static_eval > w.static_eval_stack[ply - 2];
+    const bool opp_worsening = !in_capture && ply >= 1 && (static_eval + w.static_eval_stack[ply - 1] < 0);
 
     // Reverse Futility Pruning (RFP) — quiet non-PV nodes
     if (!is_pv && !in_capture && !has_excluded && depth <= 7 &&
-        eval - (improving ? 55 : 80) * depth >= beta &&
+        eval - (improving ? 52 : 76) * depth + (opp_worsening ? 16 : 0) >= beta &&
         eval < SCORE_TB_WIN_IN_MAX) {
         return (eval + beta) / 2;
     }
@@ -355,6 +360,29 @@ int Searcher::negamax(Worker& w, Board& b, int depth, int alpha, int beta, int p
     if (!is_pv && !in_capture && !has_excluded && depth <= 2 && eval + 140 * depth < alpha) {
         int qs = qsearch(w, b, alpha, beta, ply);
         if (qs <= alpha) return qs;
+    }
+
+    // Verification-Guarded Null-Move Pruning (middlegame only: >= 5 men guards against tempo/zugzwang)
+    if (!is_pv && !in_capture && !has_excluded && allow_null &&
+        depth >= 5 && eval >= beta && b.man_count(us) >= 5 &&
+        std::abs(beta) < SCORE_TB_WIN_IN_MAX) {
+        int R = 2 + depth / 4 + std::min(2, (eval - beta) / 180);
+        w.move_stack[ply] = Move::null_move();
+        w.acc_stack.push_null(ply);
+        b.make_null_move();
+        tt_.prefetch(b.hash());
+        int nsc = -negamax(w, b, std::max(0, depth - R), -beta, -beta + 1, ply + 1, !cut_node, false);
+        b.unmake_null_move();
+        if (should_stop()) return 0;
+
+        if (nsc >= beta) {
+            if (nsc >= SCORE_TB_WIN_IN_MAX) nsc = beta;
+            if (depth < 10) return nsc;
+            // Null-move verification search at high depth
+            int vsc = negamax(w, b, depth - R, beta - 1, beta, ply, false, false);
+            if (should_stop()) return 0;
+            if (vsc >= beta) return nsc;
+        }
     }
 
     // ProbCut (depth >= 5, non-PV, non-excluded): shallow verification on tactical captures/promos
@@ -374,7 +402,7 @@ int Searcher::negamax(Worker& w, Board& b, int depth, int alpha, int beta, int p
                 b.make_move(pm);
                 int qsc = -qsearch(w, b, -pc_beta, -pc_beta + 1, ply + 1);
                 if (qsc >= pc_beta && !should_stop()) {
-                    int psc = -negamax(w, b, depth - 4, -pc_beta, -pc_beta + 1, ply + 1, !cut_node);
+                    int psc = -negamax(w, b, depth - 4, -pc_beta, -pc_beta + 1, ply + 1, !cut_node, true);
                     if (psc >= pc_beta && !should_stop()) {
                         b.unmake_move();
                         tt_.store(key, pm.packed(), psc, raw_eval, depth - 3, BOUND_LOWER, ply, tt_pv);
@@ -490,7 +518,7 @@ int Searcher::negamax(Worker& w, Board& b, int depth, int alpha, int beta, int p
             moves.count > 1) {
             int s_beta = std::max(-SCORE_TB_WIN_IN_MAX + 1, tte.score - 2 * depth);
             int s_depth = (depth - 1) / 2;
-            int s_score = negamax(w, b, s_depth, s_beta - 1, s_beta, ply, cut_node, nullptr, m);
+            int s_score = negamax(w, b, s_depth, s_beta - 1, s_beta, ply, cut_node, true, nullptr, m);
             if (should_stop()) return 0;
 
             if (s_score < s_beta) {
@@ -515,6 +543,8 @@ int Searcher::negamax(Worker& w, Board& b, int depth, int alpha, int beta, int p
             ++quiets_count;
         }
 
+        const uint64_t nodes_before = is_root ? w.nodes.load(std::memory_order_relaxed) : 0;
+
         w.move_stack[ply] = m;
         w.acc_stack.push_move(ply, b, m);
         b.make_move(m);
@@ -524,7 +554,7 @@ int Searcher::negamax(Worker& w, Board& b, int depth, int alpha, int beta, int p
         int score = 0;
 
         if (moves_searched == 0) {
-            score = -negamax(w, b, new_depth, -beta, -alpha, ply + 1, false);
+            score = -negamax(w, b, new_depth, -beta, -alpha, ply + 1, false, true);
         } else {
             // Late Move Reductions (LMR)
             int R = 0;
@@ -532,6 +562,7 @@ int Searcher::negamax(Worker& w, Board& b, int depth, int alpha, int beta, int p
                 int r1024 = LMR_TABLE[std::min(depth, 63)][std::min(moves_searched, 63)];
                 if (!tt_pv) r1024 += 512;
                 if (!improving) r1024 += 384;
+                if (opp_worsening) r1024 -= 256;
                 if (cut_node) r1024 += 512;
                 int hist_score = w.history[us][m.from][m.to] + w.pt_history[us][pt][m.to] +
                                  (!prev_mv.is_null() ? w.cont_hist[prev_mv.to][m.to] : 0);
@@ -550,20 +581,24 @@ int Searcher::negamax(Worker& w, Board& b, int depth, int alpha, int beta, int p
             }
 
             // Null-window scout search
-            score = -negamax(w, b, lmr_d, -alpha - 1, -alpha, ply + 1, true);
+            score = -negamax(w, b, lmr_d, -alpha - 1, -alpha, ply + 1, true, true);
 
             // Re-search at full depth if reduced search beat alpha
             if (R > 0 && score > alpha) {
-                score = -negamax(w, b, new_depth, -alpha - 1, -alpha, ply + 1, !cut_node);
+                score = -negamax(w, b, new_depth, -alpha - 1, -alpha, ply + 1, !cut_node, true);
             }
             // Full PV re-search if null-window beat alpha
             if (is_pv && score > alpha && score < beta) {
-                score = -negamax(w, b, new_depth, -beta, -alpha, ply + 1, false);
+                score = -negamax(w, b, new_depth, -beta, -alpha, ply + 1, false, true);
             }
         }
 
         b.unmake_move();
         if (should_stop()) return 0;
+
+        if (is_root && w.id == 0) {
+            w.root_nodes[m.from][m.to] += w.nodes.load(std::memory_order_relaxed) - nodes_before;
+        }
 
         ++moves_searched;
 
@@ -791,6 +826,8 @@ SearchResult Searcher::search(Board& root, const SearchLimits& limits) {
     main_w.best_score = 0;
     main_w.completed_depth = 0;
     main_w.best_pv = {root_moves[0]};
+    std::memset(main_w.root_nodes, 0, sizeof(main_w.root_nodes));
+    main_w.root_tb_fighting = (res.root_tb == tb::WDL_DRAW || res.root_tb == tb::WDL_LOSS);
     main_w.acc_stack.reset_root(root);
 
     const int max_d = std::clamp(limits.max_depth, 1, MAX_PLY - 2);
@@ -824,7 +861,7 @@ SearchResult Searcher::search(Board& root, const SearchLimits& limits) {
                 int alpha = prev_score - delta;
                 int beta  = prev_score + delta;
                 while (true) {
-                    score = negamax(main_w, root, d, alpha, beta, 0, false,
+                    score = negamax(main_w, root, d, alpha, beta, 0, false, true,
                                     excluded.empty() ? nullptr : &excluded);
                     if (should_stop()) { aborted = true; break; }
                     if (score <= alpha) {
@@ -842,7 +879,7 @@ SearchResult Searcher::search(Board& root, const SearchLimits& limits) {
                     }
                 }
             } else {
-                score = negamax(main_w, root, d, -SCORE_INF, SCORE_INF, 0, false,
+                score = negamax(main_w, root, d, -SCORE_INF, SCORE_INF, 0, false, true,
                                 excluded.empty() ? nullptr : &excluded);
                 if (should_stop()) aborted = true;
             }
@@ -902,9 +939,20 @@ SearchResult Searcher::search(Board& root, const SearchLimits& limits) {
             }
         }
 
-        // Soft time check after completing an iteration
-        if (soft_limit_ms_ > 0 && elapsed >= soft_limit_ms_) {
-            break;
+        // Best-Move Node-Fraction Time Management (NodeTM) for clock games
+        if (soft_limit_ms_ > 0) {
+            int64_t eff_soft = soft_limit_ms_;
+            if (limits.movetime_ms == 0 && d >= 6 && !main_w.best_move.is_null()) {
+                uint64_t main_n = std::max<uint64_t>(1, main_w.nodes.load(std::memory_order_relaxed));
+                uint64_t bm_n = main_w.root_nodes[main_w.best_move.from][main_w.best_move.to];
+                double frac = static_cast<double>(bm_n) / static_cast<double>(main_n);
+                double scale = std::clamp(1.45 - frac * 1.15, 0.55, 1.45);
+                eff_soft = static_cast<int64_t>(static_cast<double>(soft_limit_ms_) * scale);
+                eff_soft = std::min(eff_soft, hard_limit_ms_);
+            }
+            if (elapsed >= eff_soft) {
+                break;
+            }
         }
         // Early stop on forced win found
         if (!limits.infinite && k_pv == 1 && d >= 6 && std::abs(prev_score) > SCORE_WIN_IN_MAX) {
