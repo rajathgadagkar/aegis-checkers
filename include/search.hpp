@@ -1,6 +1,7 @@
 #pragma once
 
 #include "board.hpp"
+#include "nnue.hpp"
 #include "tb.hpp"
 #include "tt.hpp"
 #include "types.hpp"
@@ -90,12 +91,15 @@ private:
         Move killers[MAX_PLY][2]{};
         Move countermoves[32][32]{};
         int16_t history[COLOR_NB][32][32]{};
+        int16_t pt_history[COLOR_NB][PIECE_TYPE_NB][32]{};
         int16_t cont_hist[32][32]{};
         int16_t corr_hist[COLOR_NB][4096]{};
+        int16_t king_corr_hist[COLOR_NB][4096]{};
         Move pv_table[MAX_PLY][MAX_PLY]{};
         int pv_len[MAX_PLY]{};
         int static_eval_stack[MAX_PLY]{};
         Move move_stack[MAX_PLY]{};
+        nnue::AccumulatorStack acc_stack;
 
         // Per-worker root result for Lazy SMP voting
         Move best_move = Move::null_move();
@@ -104,6 +108,7 @@ private:
         std::vector<Move> best_pv;
     };
 
+    inline int eval_pos(Worker& w, const Board& b, int ply);
     int negamax(Worker& w, Board& b, int depth, int alpha, int beta, int ply, bool cut_node,
                 const std::vector<Move>* excluded_root_moves = nullptr,
                 Move excluded_move = Move::null_move());

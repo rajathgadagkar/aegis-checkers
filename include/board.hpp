@@ -15,6 +15,7 @@ struct UndoState {
     Bitboard kings;
     uint64_t hash;
     uint64_t man_hash;
+    uint64_t king_hash;
     int quiet_plies;
     Color side;
 };
@@ -54,6 +55,7 @@ public:
     int game_ply() const { return history_len_; }
     uint64_t hash() const { return hash_; }
     uint64_t man_hash() const { return man_hash_; }
+    uint64_t king_hash() const { return king_hash_; }
 
     // Repetition & draw detection
     bool is_repetition(int search_ply = 0) const;
@@ -76,6 +78,7 @@ private:
     int quiet_plies_ = 0;
     uint64_t hash_ = 0;
     uint64_t man_hash_ = 0;
+    uint64_t king_hash_ = 0;
 
     std::array<UndoState, MAX_HISTORY> history_{};
     int history_len_ = 0;

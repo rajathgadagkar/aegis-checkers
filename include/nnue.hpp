@@ -5,7 +5,6 @@
 
 #include <cstdint>
 #include <string>
-#include <vector>
 
 namespace checkers {
 namespace nnue {
@@ -15,18 +14,60 @@ namespace nnue {
 //   AEGISCK1 (v1.0):  (128 -> 128)x2 -> 8 SCReLU quantized int16/int32 (~37 KB)
 constexpr int INPUT_SIZE      = 128;
 constexpr int MAX_HIDDEN_SIZE = 256;
-constexpr int HIDDEN_SIZE     = 256; // default for new AEGISCK2 networks
+constexpr int HIDDEN_SIZE     = 256;
 constexpr int NUM_BUCKETS     = 8;
 constexpr int QA = 255;
 constexpr int QB = 64;
 constexpr int SCALE = 400;
 
 struct alignas(64) Network {
+    alignas(64) int16_t ft_weights[INPUT_SIZE][MAX_HIDDEN_SIZE]{};
+    alignas(64) int16_t ft_bias[MAX_HIDDEN_SIZE]{};
+    alignas(64) int16_t out_weights[NUM_BUCKETS][2 * MAX_HIDDEN_SIZE]{};
+    alignas(64) int16_t out_bias[NUM_BUCKETS]{};
     int hidden_size = HIDDEN_SIZE; // 128 (AEGISCK1) or 256 (AEGISCK2)
-    int16_t ft_weights[INPUT_SIZE][MAX_HIDDEN_SIZE]{};
-    int16_t ft_bias[MAX_HIDDEN_SIZE]{};
-    int16_t out_weights[NUM_BUCKETS][2 * MAX_HIDDEN_SIZE]{};
-    int16_t out_bias[NUM_BUCKETS]{};
+};
+
+// Lazy incremental delta recorded at O(1) cost on make_move;
+// only materialized if evaluate() is actually called on that subtree.
+struct AccDelta {
+    Color mover = BLACK;
+    Square from = 0;
+    Square to = 0;
+    bool was_king = false;
+    bool becomes_king = false;
+    Bitboard cap_men = 0;
+    Bitboard cap_kings = 0;
+};
+
+struct alignas(64) AccEntry {
+    alignas(64) int16_t acc[COLOR_NB][MAX_HIDDEN_SIZE];
+    AccDelta delta;
+    bool dirty = true;
+};
+
+struct AccumulatorStack {
+    AccEntry entries[MAX_PLY + 2];
+
+    // Full accumulator refresh at ply 0 (called once at root)
+    void reset_root(const Board& b);
+
+    // O(1) lazy dirty push before making move `m` at `ply` (records state for ply + 1)
+    inline void push_move(int ply, const Board& b_before, const Move& m) {
+        if (ply + 1 >= MAX_PLY + 2) return;
+        AccEntry& child = entries[ply + 1];
+        child.dirty = true;
+        child.delta.mover = b_before.side_to_move();
+        child.delta.from = m.from;
+        child.delta.to = m.to;
+        child.delta.was_king = (b_before.kings() & sq_bb(m.from)) != 0;
+        child.delta.becomes_king = child.delta.was_king || m.is_promo();
+        child.delta.cap_men = m.captured & ~b_before.kings();
+        child.delta.cap_kings = m.captured & b_before.kings();
+    }
+
+    // Lazy refresh from nearest clean ancestor + SIMD SCReLU evaluation
+    int evaluate(int ply, const Board& b);
 };
 
 bool load_network(const std::string& path, bool silent = false);
@@ -37,7 +78,7 @@ bool is_loaded();
 int loaded_hidden_size();
 std::string loaded_path();
 
-// SIMD-accelerated (AVX2 / ARM NEON / scalar) dual-perspective SCReLU inference
+// Standalone full-refresh evaluation (for testing / CLI `d`)
 int evaluate(const Board& b);
 
 // Feature index helper (perspective p in {BLACK, WHITE})

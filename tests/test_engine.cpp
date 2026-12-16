@@ -205,6 +205,36 @@ int main() {
 
         // Expanded opening book coverage
         CHECK(book::position_count() >= 150, "expanded 3-move ballot book has >=150 positions");
+
+        // Bit-exact incremental lazy NNUE AccumulatorStack parity (quiet, capture, promotion)
+        if (nnue::load_network("networks/aegis-ck-v2.nnue", true) ||
+            nnue::load_network("networks/aegis-ck-v1.nnue", true)) {
+            Board nb;
+            nb.set_fen("B:W18,22,26,K30:B14,K19,21");
+            nnue::AccumulatorStack st;
+            st.reset_root(nb);
+            CHECK(st.evaluate(0, nb) == nnue::evaluate(nb), "lazy NNUE root matches full eval");
+
+            bool exact_ok = true;
+            MoveList m1;
+            generate_moves(nb, m1);
+            for (int i = 0; i < m1.count; ++i) {
+                st.push_move(0, nb, m1[i]);
+                nb.make_move(m1[i]);
+                MoveList m2;
+                generate_moves(nb, m2);
+                for (int j = 0; j < m2.count; ++j) {
+                    st.push_move(1, nb, m2[j]);
+                    nb.make_move(m2[j]);
+                    if (st.evaluate(2, nb) != nnue::evaluate(nb)) {
+                        exact_ok = false;
+                    }
+                    nb.unmake_move();
+                }
+                nb.unmake_move();
+            }
+            CHECK(exact_ok, "lazy incremental NNUE matches full refresh bit-for-bit across 2-ply sequences");
+        }
     }
 
     std::cout << "AegisCheckers Test Suite: " << g_passed << " passed, " << g_failed << " failed.\n";

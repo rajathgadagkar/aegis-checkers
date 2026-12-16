@@ -28,7 +28,7 @@ constexpr Square SQ_NONE = 32;
 constexpr int SQUARE_NB = 32;
 
 constexpr int MAX_PLY = 128;
-constexpr int MAX_MOVES = 128;
+constexpr int MAX_MOVES = 64;
 
 constexpr int SCORE_INF = 32000;
 constexpr int SCORE_WIN = 30000;

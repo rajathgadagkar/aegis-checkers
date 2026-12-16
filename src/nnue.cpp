@@ -42,6 +42,50 @@ inline void add_feature(int16_t* acc, const int16_t* w, int hid) {
 #endif
 }
 
+inline void sub_feature(int16_t* acc, const int16_t* w, int hid) {
+#if defined(__AVX2__)
+    for (int i = 0; i < hid; i += 16) {
+        __m256i a = _mm256_load_si256(reinterpret_cast<const __m256i*>(acc + i));
+        __m256i b = _mm256_load_si256(reinterpret_cast<const __m256i*>(w + i));
+        _mm256_store_si256(reinterpret_cast<__m256i*>(acc + i), _mm256_sub_epi16(a, b));
+    }
+#elif defined(__ARM_NEON) || defined(__aarch64__)
+    for (int i = 0; i < hid; i += 8) {
+        int16x8_t a = vld1q_s16(acc + i);
+        int16x8_t b = vld1q_s16(w + i);
+        vst1q_s16(acc + i, vsubq_s16(a, b));
+    }
+#else
+    for (int i = 0; i < hid; ++i) {
+        acc[i] = static_cast<int16_t>(acc[i] - w[i]);
+    }
+#endif
+}
+
+// Single-pass fused sub+add: dst[i] = src[i] - w_rem[i] + w_add[i]
+inline void sub_add_feature(int16_t* dst, const int16_t* src,
+                            const int16_t* w_rem, const int16_t* w_add, int hid) {
+#if defined(__AVX2__)
+    for (int i = 0; i < hid; i += 16) {
+        __m256i s = _mm256_load_si256(reinterpret_cast<const __m256i*>(src + i));
+        __m256i r = _mm256_load_si256(reinterpret_cast<const __m256i*>(w_rem + i));
+        __m256i a = _mm256_load_si256(reinterpret_cast<const __m256i*>(w_add + i));
+        _mm256_store_si256(reinterpret_cast<__m256i*>(dst + i), _mm256_add_epi16(_mm256_sub_epi16(s, r), a));
+    }
+#elif defined(__ARM_NEON) || defined(__aarch64__)
+    for (int i = 0; i < hid; i += 8) {
+        int16x8_t s = vld1q_s16(src + i);
+        int16x8_t r = vld1q_s16(w_rem + i);
+        int16x8_t a = vld1q_s16(w_add + i);
+        vst1q_s16(dst + i, vaddq_s16(vsubq_s16(s, r), a));
+    }
+#else
+    for (int i = 0; i < hid; ++i) {
+        dst[i] = static_cast<int16_t>(src[i] - w_rem[i] + w_add[i]);
+    }
+#endif
+}
+
 inline int32_t screlu_dot(const int16_t* acc, const int16_t* w, int hid) {
 #if defined(__AVX2__)
     const __m256i zero = _mm256_setzero_si256();
@@ -93,7 +137,119 @@ inline int32_t screlu_dot(const int16_t* acc, const int16_t* w, int hid) {
 #endif
 }
 
+inline int eval_from_accs(const int16_t* acc_b, const int16_t* acc_w,
+                          Color side, int piece_count) {
+    const int hid = g_net->hidden_size;
+    const int bucket = output_bucket(piece_count);
+    const int16_t* ow = g_net->out_weights[bucket];
+
+    const int16_t* stm_acc = (side == BLACK) ? acc_b : acc_w;
+    const int16_t* opp_acc = (side == BLACK) ? acc_w : acc_b;
+
+    int32_t sum = screlu_dot(stm_acc, ow, hid) + screlu_dot(opp_acc, ow + hid, hid);
+    int32_t out = (sum / QA + static_cast<int32_t>(g_net->out_bias[bucket])) * SCALE / (QA * QB);
+
+    if (out > SCORE_TB_WIN_IN_MAX - 100) out = SCORE_TB_WIN_IN_MAX - 100;
+    if (out < -SCORE_TB_WIN_IN_MAX + 100) out = -SCORE_TB_WIN_IN_MAX + 100;
+    return static_cast<int>(out);
+}
+
+void refresh_full(const Board& b, int16_t* acc_b, int16_t* acc_w) {
+    const int hid = g_net->hidden_size;
+    std::memcpy(acc_b, g_net->ft_bias, static_cast<size_t>(hid) * sizeof(int16_t));
+    std::memcpy(acc_w, g_net->ft_bias, static_cast<size_t>(hid) * sizeof(int16_t));
+
+    Bitboard bm = b.men(BLACK);
+    Bitboard bk = b.kings_of(BLACK);
+    Bitboard wm = b.men(WHITE);
+    Bitboard wk = b.kings_of(WHITE);
+
+    while (bm) {
+        Square s = pop_lsb(bm);
+        add_feature(acc_b, g_net->ft_weights[feature_index(BLACK, BLACK, MAN, s)], hid);
+        add_feature(acc_w, g_net->ft_weights[feature_index(WHITE, BLACK, MAN, s)], hid);
+    }
+    while (bk) {
+        Square s = pop_lsb(bk);
+        add_feature(acc_b, g_net->ft_weights[feature_index(BLACK, BLACK, KING, s)], hid);
+        add_feature(acc_w, g_net->ft_weights[feature_index(WHITE, BLACK, KING, s)], hid);
+    }
+    while (wm) {
+        Square s = pop_lsb(wm);
+        add_feature(acc_b, g_net->ft_weights[feature_index(BLACK, WHITE, MAN, s)], hid);
+        add_feature(acc_w, g_net->ft_weights[feature_index(WHITE, WHITE, MAN, s)], hid);
+    }
+    while (wk) {
+        Square s = pop_lsb(wk);
+        add_feature(acc_b, g_net->ft_weights[feature_index(BLACK, WHITE, KING, s)], hid);
+        add_feature(acc_w, g_net->ft_weights[feature_index(WHITE, WHITE, KING, s)], hid);
+    }
+}
+
+void apply_delta(const AccEntry& parent, AccEntry& child) {
+    const int hid = g_net->hidden_size;
+    const AccDelta& d = child.delta;
+    const PieceType pt_from = d.was_king ? KING : MAN;
+    const PieceType pt_to   = d.becomes_king ? KING : MAN;
+    const Color opp = ~d.mover;
+
+    // Fused single-pass sub+add for both perspectives
+    sub_add_feature(child.acc[BLACK], parent.acc[BLACK],
+                    g_net->ft_weights[feature_index(BLACK, d.mover, pt_from, d.from)],
+                    g_net->ft_weights[feature_index(BLACK, d.mover, pt_to, d.to)], hid);
+    sub_add_feature(child.acc[WHITE], parent.acc[WHITE],
+                    g_net->ft_weights[feature_index(WHITE, d.mover, pt_from, d.from)],
+                    g_net->ft_weights[feature_index(WHITE, d.mover, pt_to, d.to)], hid);
+
+    Bitboard cm = d.cap_men;
+    while (cm) {
+        Square s = pop_lsb(cm);
+        sub_feature(child.acc[BLACK], g_net->ft_weights[feature_index(BLACK, opp, MAN, s)], hid);
+        sub_feature(child.acc[WHITE], g_net->ft_weights[feature_index(WHITE, opp, MAN, s)], hid);
+    }
+    Bitboard ck = d.cap_kings;
+    while (ck) {
+        Square s = pop_lsb(ck);
+        sub_feature(child.acc[BLACK], g_net->ft_weights[feature_index(BLACK, opp, KING, s)], hid);
+        sub_feature(child.acc[WHITE], g_net->ft_weights[feature_index(WHITE, opp, KING, s)], hid);
+    }
+    child.dirty = false;
+}
+
 } // namespace
+
+void AccumulatorStack::reset_root(const Board& b) {
+    if (!g_net) {
+        entries[0].dirty = true;
+        return;
+    }
+    refresh_full(b, entries[0].acc[BLACK], entries[0].acc[WHITE]);
+    entries[0].dirty = false;
+}
+
+int AccumulatorStack::evaluate(int ply, const Board& b) {
+    if (!g_net) return 0;
+    if (ply < 0 || ply >= MAX_PLY + 2) {
+        return nnue::evaluate(b);
+    }
+
+    if (entries[ply].dirty) {
+        // Walk back to nearest clean ancestor
+        int clean = ply - 1;
+        while (clean >= 0 && entries[clean].dirty) --clean;
+        if (clean < 0) {
+            refresh_full(b, entries[ply].acc[BLACK], entries[ply].acc[WHITE]);
+            entries[ply].dirty = false;
+        } else {
+            for (int p = clean; p < ply; ++p) {
+                apply_delta(entries[p], entries[p + 1]);
+            }
+        }
+    }
+
+    return eval_from_accs(entries[ply].acc[BLACK], entries[ply].acc[WHITE],
+                          b.side_to_move(), b.piece_count());
+}
 
 bool load_network(const std::string& path, bool silent) {
     std::ifstream ifs(path, std::ios::binary);
@@ -177,51 +333,10 @@ std::string loaded_path() { return g_path; }
 
 int evaluate(const Board& b) {
     if (!g_net) return 0;
-    const int hid = g_net->hidden_size;
-
     alignas(64) int16_t acc_b[MAX_HIDDEN_SIZE];
     alignas(64) int16_t acc_w[MAX_HIDDEN_SIZE];
-    std::memcpy(acc_b, g_net->ft_bias, static_cast<size_t>(hid) * sizeof(int16_t));
-    std::memcpy(acc_w, g_net->ft_bias, static_cast<size_t>(hid) * sizeof(int16_t));
-
-    Bitboard bm = b.men(BLACK);
-    Bitboard bk = b.kings_of(BLACK);
-    Bitboard wm = b.men(WHITE);
-    Bitboard wk = b.kings_of(WHITE);
-
-    while (bm) {
-        Square s = pop_lsb(bm);
-        add_feature(acc_b, g_net->ft_weights[feature_index(BLACK, BLACK, MAN, s)], hid);
-        add_feature(acc_w, g_net->ft_weights[feature_index(WHITE, BLACK, MAN, s)], hid);
-    }
-    while (bk) {
-        Square s = pop_lsb(bk);
-        add_feature(acc_b, g_net->ft_weights[feature_index(BLACK, BLACK, KING, s)], hid);
-        add_feature(acc_w, g_net->ft_weights[feature_index(WHITE, BLACK, KING, s)], hid);
-    }
-    while (wm) {
-        Square s = pop_lsb(wm);
-        add_feature(acc_b, g_net->ft_weights[feature_index(BLACK, WHITE, MAN, s)], hid);
-        add_feature(acc_w, g_net->ft_weights[feature_index(WHITE, WHITE, MAN, s)], hid);
-    }
-    while (wk) {
-        Square s = pop_lsb(wk);
-        add_feature(acc_b, g_net->ft_weights[feature_index(BLACK, WHITE, KING, s)], hid);
-        add_feature(acc_w, g_net->ft_weights[feature_index(WHITE, WHITE, KING, s)], hid);
-    }
-
-    const int bucket = output_bucket(b.piece_count());
-    const int16_t* ow = g_net->out_weights[bucket];
-
-    const int16_t* stm_acc = (b.side_to_move() == BLACK) ? acc_b : acc_w;
-    const int16_t* opp_acc = (b.side_to_move() == BLACK) ? acc_w : acc_b;
-
-    int32_t sum = screlu_dot(stm_acc, ow, hid) + screlu_dot(opp_acc, ow + hid, hid);
-    int32_t out = (sum / QA + static_cast<int32_t>(g_net->out_bias[bucket])) * SCALE / (QA * QB);
-
-    if (out > SCORE_TB_WIN_IN_MAX - 100) out = SCORE_TB_WIN_IN_MAX - 100;
-    if (out < -SCORE_TB_WIN_IN_MAX + 100) out = -SCORE_TB_WIN_IN_MAX + 100;
-    return static_cast<int>(out);
+    refresh_full(b, acc_b, acc_w);
+    return eval_from_accs(acc_b, acc_w, b.side_to_move(), b.piece_count());
 }
 
 } // namespace nnue

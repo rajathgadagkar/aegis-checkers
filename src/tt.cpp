@@ -123,7 +123,8 @@ void TranspositionTable::store(uint64_t key, uint16_t move_packed, int score, in
             int old_depth = static_cast<int>((data >> 48) & 0xFFu);
             uint8_t old_meta = static_cast<uint8_t>((data >> 56) & 0xFFu);
             uint8_t old_gen  = static_cast<uint8_t>(old_meta >> 3);
-            if (bound != BOUND_EXACT && old_gen == generation_ && depth + 2 < old_depth) {
+            if (old_gen == generation_ &&
+                ((depth == 0 && old_depth > 0) || (bound != BOUND_EXACT && depth + 2 < old_depth))) {
                 return;
             }
             replace_idx = i;

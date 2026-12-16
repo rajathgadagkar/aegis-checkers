@@ -92,6 +92,9 @@ jobs:
             cp "build/aegis-tbgen${{ matrix.ext }}" "dist/${PKG}/aegis-tbgen${{ matrix.ext }}"
           fi
 
+          if [ -f "networks/aegis-ck-v3.nnue" ]; then
+            cp "networks/aegis-ck-v3.nnue" "dist/${PKG}/networks/"
+          fi
           if [ -f "networks/aegis-ck-v2.nnue" ]; then
             cp "networks/aegis-ck-v2.nnue" "dist/${PKG}/networks/"
           fi

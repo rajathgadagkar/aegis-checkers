@@ -37,6 +37,7 @@ void Board::set_raw(Bitboard black_pieces, Bitboard white_pieces, Bitboard kings
 void Board::recompute_hashes() {
     uint64_t h = 0;
     uint64_t mh = 0;
+    uint64_t kh = 0;
 
     Bitboard bm = bp_ & ~kings_;
     Bitboard bk = bp_ & kings_;
@@ -50,7 +51,8 @@ void Board::recompute_hashes() {
     }
     while (bk) {
         Square s = pop_lsb(bk);
-        h ^= zobrist::PIECE_KEY[BLACK][KING][s];
+        h  ^= zobrist::PIECE_KEY[BLACK][KING][s];
+        kh ^= zobrist::PIECE_KEY[BLACK][KING][s];
     }
     while (wm) {
         Square s = pop_lsb(wm);
@@ -59,7 +61,8 @@ void Board::recompute_hashes() {
     }
     while (wk) {
         Square s = pop_lsb(wk);
-        h ^= zobrist::PIECE_KEY[WHITE][KING][s];
+        h  ^= zobrist::PIECE_KEY[WHITE][KING][s];
+        kh ^= zobrist::PIECE_KEY[WHITE][KING][s];
     }
     if (side_ == WHITE) {
         h ^= zobrist::SIDE_KEY;
@@ -67,6 +70,7 @@ void Board::recompute_hashes() {
 
     hash_ = h;
     man_hash_ = mh;
+    king_hash_ = kh;
 }
 
 bool Board::set_fen(const std::string& fen_raw) {
@@ -218,7 +222,7 @@ std::string Board::to_ascii() const {
 void Board::make_move(const Move& m) {
     if (history_len_ < MAX_HISTORY) {
         history_[history_len_++] = UndoState{
-            bp_, wp_, kings_, hash_, man_hash_, quiet_plies_, side_
+            bp_, wp_, kings_, hash_, man_hash_, king_hash_, quiet_plies_, side_
         };
     }
 
@@ -243,7 +247,12 @@ void Board::make_move(const Move& m) {
         man_hash_ ^= zobrist::PIECE_KEY[us][MAN][m.from];
         if (!becomes_king) {
             man_hash_ ^= zobrist::PIECE_KEY[us][MAN][m.to];
+        } else {
+            king_hash_ ^= zobrist::PIECE_KEY[us][KING][m.to];
         }
+    } else {
+        king_hash_ ^= zobrist::PIECE_KEY[us][KING][m.from];
+        king_hash_ ^= zobrist::PIECE_KEY[us][KING][m.to];
     }
 
     if (was_king) {
@@ -267,7 +276,8 @@ void Board::make_move(const Move& m) {
         }
         while (cap_kings) {
             Square s = pop_lsb(cap_kings);
-            hash_ ^= zobrist::PIECE_KEY[them][KING][s];
+            hash_      ^= zobrist::PIECE_KEY[them][KING][s];
+            king_hash_ ^= zobrist::PIECE_KEY[them][KING][s];
         }
     }
 
@@ -290,6 +300,7 @@ void Board::unmake_move() {
     kings_ = st.kings;
     hash_ = st.hash;
     man_hash_ = st.man_hash;
+    king_hash_ = st.king_hash;
     quiet_plies_ = st.quiet_plies;
     side_ = st.side;
 }

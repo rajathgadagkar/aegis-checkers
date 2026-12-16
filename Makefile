@@ -60,6 +60,7 @@ wasm: $(CORE_SRCS) $(HEADERS) src/wasm_entry.cpp
 		echo "Error: Emscripten (em++) not found."; exit 1; \
 	fi
 	$(EMXX) $(WASM_FLAGS) -o docs/aegis-wasm.js $(CORE_SRCS) src/wasm_entry.cpp
+	@if [ -f networks/aegis-ck-v3.nnue ]; then cp networks/aegis-ck-v3.nnue docs/aegis-ck-v3.nnue; fi
 	@if [ -f networks/aegis-ck-v2.nnue ]; then cp networks/aegis-ck-v2.nnue docs/aegis-ck-v2.nnue; fi
 	@if [ -f networks/aegis-ck-v1.nnue ]; then cp networks/aegis-ck-v1.nnue docs/aegis-ck-v1.nnue; fi
 	@if [ -f tablebases/aegis-4pc.tb ]; then cp tablebases/aegis-4pc.tb docs/aegis-4pc.tb; fi
