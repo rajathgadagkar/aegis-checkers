@@ -90,6 +90,7 @@ private:
         Move killers[MAX_PLY][2]{};
         Move countermoves[32][32]{};
         int16_t history[COLOR_NB][32][32]{};
+        int16_t cont_hist[32][32]{};
         int16_t corr_hist[COLOR_NB][4096]{};
         Move pv_table[MAX_PLY][MAX_PLY]{};
         int pv_len[MAX_PLY]{};
@@ -104,7 +105,8 @@ private:
     };
 
     int negamax(Worker& w, Board& b, int depth, int alpha, int beta, int ply, bool cut_node,
-                const std::vector<Move>* excluded_root_moves = nullptr);
+                const std::vector<Move>* excluded_root_moves = nullptr,
+                Move excluded_move = Move::null_move());
     int qsearch(Worker& w, Board& b, int alpha, int beta, int ply);
 
     void check_time(Worker& w);

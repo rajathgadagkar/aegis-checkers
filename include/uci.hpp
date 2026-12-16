@@ -12,7 +12,7 @@ namespace checkers {
 class UCIEngine {
 public:
     static constexpr const char* ENGINE_NAME    = "AegisCheckers";
-    static constexpr const char* ENGINE_VERSION = "1.0.0";
+    static constexpr const char* ENGINE_VERSION = "2.0.0";
     static constexpr const char* ENGINE_AUTHOR  = "Rajath Gadagkar";
 
     UCIEngine();

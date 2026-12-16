@@ -5,25 +5,28 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace checkers {
 namespace nnue {
 
-// Architecture: (128 -> 128)x2 -> 8 SCReLU quantized int16/int32 NNUE (AEGISCK1)
-// 128 features per perspective = 32 squares * 4 piece types (own man, own king, opp man, opp king)
-// 8 material-phase output buckets (indexed by (total_pieces - 1) / 3)
-constexpr int INPUT_SIZE  = 128;
-constexpr int HIDDEN_SIZE = 128;
-constexpr int NUM_BUCKETS = 8;
+// Architectures supported:
+//   AEGISCK2 (v2.0+): (128 -> 256)x2 -> 8 SCReLU quantized int16/int32 (~73 KB)
+//   AEGISCK1 (v1.0):  (128 -> 128)x2 -> 8 SCReLU quantized int16/int32 (~37 KB)
+constexpr int INPUT_SIZE      = 128;
+constexpr int MAX_HIDDEN_SIZE = 256;
+constexpr int HIDDEN_SIZE     = 256; // default for new AEGISCK2 networks
+constexpr int NUM_BUCKETS     = 8;
 constexpr int QA = 255;
 constexpr int QB = 64;
 constexpr int SCALE = 400;
 
 struct alignas(64) Network {
-    int16_t ft_weights[INPUT_SIZE][HIDDEN_SIZE];
-    int16_t ft_bias[HIDDEN_SIZE];
-    int16_t out_weights[NUM_BUCKETS][2 * HIDDEN_SIZE];
-    int16_t out_bias[NUM_BUCKETS];
+    int hidden_size = HIDDEN_SIZE; // 128 (AEGISCK1) or 256 (AEGISCK2)
+    int16_t ft_weights[INPUT_SIZE][MAX_HIDDEN_SIZE]{};
+    int16_t ft_bias[MAX_HIDDEN_SIZE]{};
+    int16_t out_weights[NUM_BUCKETS][2 * MAX_HIDDEN_SIZE]{};
+    int16_t out_bias[NUM_BUCKETS]{};
 };
 
 bool load_network(const std::string& path, bool silent = false);
@@ -31,6 +34,7 @@ bool save_network(const std::string& path, const Network& net);
 void set_enabled(bool enabled);
 bool is_enabled();
 bool is_loaded();
+int loaded_hidden_size();
 std::string loaded_path();
 
 // SIMD-accelerated (AVX2 / ARM NEON / scalar) dual-perspective SCReLU inference

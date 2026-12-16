@@ -24,8 +24,9 @@ using namespace checkers;
 struct Sample {
     Bitboard bp, wp, kings;
     Color side;
-    int16_t score; // from side-to-move perspective
-    int8_t result; // +1 win, 0 draw, -1 loss from side-to-move perspective
+    int16_t score;
+    int8_t result;
+    uint32_t game_id;
 };
 
 static inline double sigmoid(double x) {
@@ -38,41 +39,56 @@ int main(int argc, char** argv) {
     book::init();
     tb::init();
 
-    int num_games = 600;
-    int search_depth = 6;
-    int epochs = 25;
+    int num_games = 2000;
+    int search_depth = 8;
+    int epochs = 30;
+    int hidden_size = 256;
     int threads = static_cast<int>(std::thread::hardware_concurrency());
     if (threads < 1) threads = 1;
-    double lr = 0.004;
-    double wdl_blend = 0.20;
-    std::string out_path = "networks/aegis-ck-v1.nnue";
+    double lr = 0.003;
+    double wdl_blend = 0.25;
+    std::string selfplay_net;
+    std::string out_path = "networks/aegis-ck-v2.nnue";
 
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
         if (a == "--games" && i + 1 < argc) num_games = std::stoi(argv[++i]);
         else if (a == "--depth" && i + 1 < argc) search_depth = std::stoi(argv[++i]);
         else if (a == "--epochs" && i + 1 < argc) epochs = std::stoi(argv[++i]);
+        else if (a == "--hidden" && i + 1 < argc) hidden_size = std::stoi(argv[++i]);
         else if (a == "--threads" && i + 1 < argc) threads = std::stoi(argv[++i]);
         else if (a == "--lr" && i + 1 < argc) lr = std::stod(argv[++i]);
         else if (a == "--wdl" && i + 1 < argc) wdl_blend = std::stod(argv[++i]);
+        else if (a == "--selfplay-net" && i + 1 < argc) selfplay_net = argv[++i];
         else if (a == "--out" && i + 1 < argc) out_path = argv[++i];
     }
 
+    if (hidden_size != 128 && hidden_size != 256) hidden_size = 256;
+
     book::set_enabled(false);
-    nnue::set_enabled(false);
+    if (!selfplay_net.empty() && nnue::load_network(selfplay_net, false)) {
+        nnue::set_enabled(true);
+        std::cout << "Bootstrapping self-play with teacher network: " << selfplay_net << "\n";
+    } else {
+        nnue::set_enabled(false);
+        std::cout << "Bootstrapping self-play with tapered HCE\n";
+    }
 
-    std::cout << "AegisCheckers NNUE Trainer (AEGISCK1: (128->128)x2->8 SCReLU)\n";
+    std::cout << "AegisCheckers NNUE Trainer (AEGISCK" << (hidden_size == 256 ? "2" : "1")
+              << ": (128->" << hidden_size << ")x2->8 SCReLU + SWA)\n";
     std::cout << "Generating " << num_games << " self-play games @ depth " << search_depth
-              << " on " << threads << " threads...\n" << std::flush;
+              << " on " << threads << " threads (TB up to " << tb::max_pieces() << "-piece)...\n"
+              << std::flush;
 
-    std::vector<Sample> dataset;
+    std::vector<Sample> train_ds;
+    std::vector<Sample> val_ds;
     std::mutex ds_mtx;
     std::atomic<int> games_done{0};
 
     auto gen_worker = [&](int tid) {
         Searcher searcher(4, 1);
-        std::mt19937_64 rng(0xAE615000ULL + static_cast<uint64_t>(tid) * 1337ULL);
-        std::vector<Sample> local_all;
+        std::mt19937_64 rng(0xAE625000ULL + static_cast<uint64_t>(tid) * 7919ULL);
+        std::vector<Sample> local_train, local_val;
 
         while (true) {
             int g = games_done.fetch_add(1);
@@ -82,8 +98,8 @@ int main(int argc, char** argv) {
             b.set_startpos();
             searcher.clear_tt();
 
-            // Random opening diversification (4..6 plies)
-            int rand_plies = 4 + static_cast<int>(rng() % 3);
+            // 4..7 random opening plies for broad coverage
+            int rand_plies = 4 + static_cast<int>(rng() % 4);
             for (int p = 0; p < rand_plies; ++p) {
                 MoveList ml;
                 generate_moves(b, ml);
@@ -92,7 +108,7 @@ int main(int argc, char** argv) {
             }
 
             std::vector<Sample> game_samples;
-            int game_res_black = 0; // +1 black win, -1 white win, 0 draw
+            int game_res_black = 0;
 
             for (int ply = 0; ply < 180; ++ply) {
                 MoveList ml;
@@ -125,14 +141,12 @@ int main(int argc, char** argv) {
                 SearchResult r = searcher.search(b, lim);
                 if (r.best_move.is_null()) break;
 
-                // Adjudicate decisive positions
                 if (std::abs(r.score) > 1200) {
                     int side_win = (r.score > 0) ? 1 : -1;
                     game_res_black = (b.side_to_move() == BLACK) ? side_win : -side_win;
                     break;
                 }
 
-                // Record quiet positions only (no forced capture pending)
                 if (!has_captures(b) && std::abs(r.score) < 2000) {
                     Sample s;
                     s.bp = b.bp();
@@ -141,20 +155,25 @@ int main(int argc, char** argv) {
                     s.side = b.side_to_move();
                     s.score = static_cast<int16_t>(r.score);
                     s.result = 0;
+                    s.game_id = static_cast<uint32_t>(g);
                     game_samples.push_back(s);
                 }
 
                 b.make_move(r.best_move);
             }
 
+            // Leak-free 5% game-level validation split
+            bool is_val = (g % 20 == 0);
+            auto& dst = is_val ? local_val : local_train;
             for (auto& s : game_samples) {
                 s.result = static_cast<int8_t>(s.side == BLACK ? game_res_black : -game_res_black);
-                local_all.push_back(s);
+                dst.push_back(s);
             }
         }
 
         std::lock_guard<std::mutex> lk(ds_mtx);
-        dataset.insert(dataset.end(), local_all.begin(), local_all.end());
+        train_ds.insert(train_ds.end(), local_train.begin(), local_train.end());
+        val_ds.insert(val_ds.end(), local_val.begin(), local_val.end());
     };
 
     auto t0 = std::chrono::steady_clock::now();
@@ -164,15 +183,12 @@ int main(int argc, char** argv) {
     auto gen_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now() - t0).count();
 
-    std::cout << "Collected " << dataset.size() << " quiet labeled positions in " << gen_ms << " ms.\n" << std::flush;
-    if (dataset.empty()) {
-        std::cerr << "Error: no training positions collected.\n";
-        return 1;
-    }
+    std::cout << "Collected " << train_ds.size() << " train + " << val_ds.size()
+              << " val quiet positions in " << gen_ms << " ms.\n" << std::flush;
+    if (train_ds.empty()) return 1;
 
-    // Float weights for Adam optimization
     constexpr int IN = nnue::INPUT_SIZE;
-    constexpr int HID = nnue::HIDDEN_SIZE;
+    const int HID = hidden_size;
     constexpr int BKT = nnue::NUM_BUCKETS;
 
     std::vector<float> ft_w(IN * HID, 0.0f), ft_m(IN * HID, 0.0f), ft_v(IN * HID, 0.0f);
@@ -180,26 +196,74 @@ int main(int argc, char** argv) {
     std::vector<float> out_w(BKT * 2 * HID, 0.0f), out_m(BKT * 2 * HID, 0.0f), out_v(BKT * 2 * HID, 0.0f);
     std::vector<float> out_b(BKT, 0.0f),           out_bm(BKT, 0.0f),          out_bv(BKT, 0.0f);
 
-    std::mt19937 rng(42);
-    std::normal_distribution<float> dist_ft(0.0f, 0.08f);
-    std::normal_distribution<float> dist_out(0.0f, 0.05f);
+    // SWA accumulators (last 5 epochs)
+    std::vector<float> swa_ft_w(IN * HID, 0.0f), swa_ft_b(HID, 0.0f);
+    std::vector<float> swa_out_w(BKT * 2 * HID, 0.0f), swa_out_b(BKT, 0.0f);
+    int swa_count = 0;
+
+    std::mt19937 rng(1337);
+    std::normal_distribution<float> dist_ft(0.0f, 0.06f);
+    std::normal_distribution<float> dist_out(0.0f, 0.04f);
     for (auto& x : ft_w) x = dist_ft(rng);
     for (auto& x : out_w) x = dist_out(rng);
 
-    const double k_scale = 1.0 / 250.0; // logistic scaling for checkers centipawns
+    const double k_scale = 1.0 / 250.0;
     const int batch_size = 256;
     const float beta1 = 0.9f, beta2 = 0.999f, eps = 1e-8f;
     int step = 0;
 
-    std::vector<size_t> order(dataset.size());
-    for (size_t i = 0; i < dataset.size(); ++i) order[i] = i;
+    std::vector<size_t> order(train_ds.size());
+    for (size_t i = 0; i < train_ds.size(); ++i) order[i] = i;
 
     std::vector<float> g_ft_w(IN * HID), g_ft_b(HID), g_out_w(BKT * 2 * HID), g_out_b(BKT);
+
+    auto eval_mse = [&](const std::vector<Sample>& ds,
+                        const std::vector<float>& fw, const std::vector<float>& fb,
+                        const std::vector<float>& ow_all, const std::vector<float>& ob_all) {
+        if (ds.empty()) return 0.0;
+        double loss = 0.0;
+        std::vector<float> acc_s(HID), acc_o(HID);
+        for (const auto& s : ds) {
+            std::copy(fb.begin(), fb.end(), acc_s.begin());
+            std::copy(fb.begin(), fb.end(), acc_o.begin());
+            auto add_bb = [&](Bitboard bb, Color pc, PieceType pt) {
+                while (bb) {
+                    Square sq = pop_lsb(bb);
+                    const float* ws = &fw[nnue::feature_index(s.side, pc, pt, sq) * HID];
+                    const float* wo = &fw[nnue::feature_index(~s.side, pc, pt, sq) * HID];
+                    for (int h = 0; h < HID; ++h) { acc_s[h] += ws[h]; acc_o[h] += wo[h]; }
+                }
+            };
+            add_bb(s.bp & ~s.kings, BLACK, MAN);
+            add_bb(s.bp &  s.kings, BLACK, KING);
+            add_bb(s.wp & ~s.kings, WHITE, MAN);
+            add_bb(s.wp &  s.kings, WHITE, KING);
+
+            int bkt = nnue::output_bucket(popcount(s.bp | s.wp));
+            const float* ow = &ow_all[bkt * 2 * HID];
+            float pred = ob_all[bkt];
+            for (int h = 0; h < HID; ++h) {
+                float cs = std::clamp(acc_s[h], 0.0f, 1.0f);
+                float co = std::clamp(acc_o[h], 0.0f, 1.0f);
+                pred += cs * cs * ow[h] + co * co * ow[HID + h];
+            }
+            double p = sigmoid(static_cast<double>(pred) * static_cast<double>(nnue::SCALE) * k_scale);
+            double t = (1.0 - wdl_blend) * sigmoid(static_cast<double>(s.score) * k_scale) +
+                       wdl_blend * 0.5 * (static_cast<double>(s.result) + 1.0);
+            double d = p - t;
+            loss += d * d;
+        }
+        return loss / static_cast<double>(ds.size());
+    };
+
+    std::vector<float> acc_s(HID), acc_o(HID), act_s(HID), act_o(HID), d_acc_s(HID), d_acc_o(HID);
 
     for (int ep = 1; ep <= epochs; ++ep) {
         std::shuffle(order.begin(), order.end(), rng);
         double epoch_loss = 0.0;
-        double cur_lr = lr * std::pow(0.95, ep - 1);
+        // Cosine annealing LR
+        double progress = static_cast<double>(ep - 1) / std::max(1, epochs - 1);
+        double cur_lr = lr * (0.1 + 0.9 * 0.5 * (1.0 + std::cos(3.141592653589793 * progress)));
 
         for (size_t start = 0; start < order.size(); start += batch_size) {
             size_t end = std::min(order.size(), start + batch_size);
@@ -211,7 +275,7 @@ int main(int argc, char** argv) {
             std::fill(g_out_b.begin(), g_out_b.end(), 0.0f);
 
             for (size_t idx = start; idx < end; ++idx) {
-                const Sample& s = dataset[order[idx]];
+                const Sample& s = train_ds[order[idx]];
                 int f_stm[24], f_opp[24];
                 int n_stm = 0, n_opp = 0;
 
@@ -229,7 +293,6 @@ int main(int argc, char** argv) {
 
                 int bkt = nnue::output_bucket(popcount(s.bp | s.wp));
 
-                float acc_s[HID], acc_o[HID];
                 for (int h = 0; h < HID; ++h) {
                     acc_s[h] = ft_b[h];
                     acc_o[h] = ft_b[h];
@@ -243,10 +306,8 @@ int main(int argc, char** argv) {
                     for (int h = 0; h < HID; ++h) acc_o[h] += w[h];
                 }
 
-                // SCReLU forward
                 const float* ow = &out_w[bkt * 2 * HID];
                 float pred = out_b[bkt];
-                float act_s[HID], act_o[HID];
                 for (int h = 0; h < HID; ++h) {
                     float cs = std::clamp(acc_s[h], 0.0f, 1.0f);
                     float co = std::clamp(acc_o[h], 0.0f, 1.0f);
@@ -267,7 +328,6 @@ int main(int argc, char** argv) {
                 g_out_b[bkt] += d_pred;
 
                 float* g_ow = &g_out_w[bkt * 2 * HID];
-                float d_acc_s[HID], d_acc_o[HID];
                 for (int h = 0; h < HID; ++h) {
                     g_ow[h]       += d_pred * act_s[h];
                     g_ow[HID + h] += d_pred * act_o[h];
@@ -289,7 +349,6 @@ int main(int argc, char** argv) {
                 }
             }
 
-            // Adam step
             ++step;
             float bc1 = 1.0f - std::pow(beta1, static_cast<float>(step));
             float bc2 = 1.0f - std::pow(beta2, static_cast<float>(step));
@@ -307,18 +366,45 @@ int main(int argc, char** argv) {
 
             adam_upd(ft_w,  ft_m,  ft_v,  g_ft_w,  1.98f);
             adam_upd(ft_b,  ft_bm, ft_bv, g_ft_b,  1.98f);
-            adam_upd(out_w, out_m, out_v, g_out_w, 1.98f); // keeps |quant_w| <= 127 for exact int16 AVX2/NEON
+            adam_upd(out_w, out_m, out_v, g_out_w, 1.98f);
             adam_upd(out_b, out_bm, out_bv, g_out_b, 8.0f);
         }
 
-        double mse = epoch_loss / static_cast<double>(dataset.size());
+        // Accumulate SWA over last 5 epochs
+        if (ep > epochs - 5) {
+            ++swa_count;
+            for (size_t i = 0; i < ft_w.size(); ++i) swa_ft_w[i] += ft_w[i];
+            for (size_t i = 0; i < ft_b.size(); ++i) swa_ft_b[i] += ft_b[i];
+            for (size_t i = 0; i < out_w.size(); ++i) swa_out_w[i] += out_w[i];
+            for (size_t i = 0; i < out_b.size(); ++i) swa_out_b[i] += out_b[i];
+        }
+
         if (ep == 1 || ep % 5 == 0 || ep == epochs) {
-            std::cout << "Epoch " << ep << "/" << epochs << " | MSE: " << mse << "\n" << std::flush;
+            double tr_mse = epoch_loss / static_cast<double>(train_ds.size());
+            double va_mse = eval_mse(val_ds, ft_w, ft_b, out_w, out_b);
+            std::cout << "Epoch " << ep << "/" << epochs
+                      << " | Train MSE: " << tr_mse
+                      << " | Val MSE: " << va_mse << "\n" << std::flush;
         }
     }
 
-    // Quantize to AEGISCK1 int16 network
+    // Finalize SWA weights
+    if (swa_count > 0) {
+        float inv = 1.0f / static_cast<float>(swa_count);
+        for (auto& x : swa_ft_w) x *= inv;
+        for (auto& x : swa_ft_b) x *= inv;
+        for (auto& x : swa_out_w) x *= inv;
+        for (auto& x : swa_out_b) x *= inv;
+        double swa_val = eval_mse(val_ds, swa_ft_w, swa_ft_b, swa_out_w, swa_out_b);
+        std::cout << "SWA (" << swa_count << " epochs) Val MSE: " << swa_val << "\n" << std::flush;
+        ft_w.swap(swa_ft_w);
+        ft_b.swap(swa_ft_b);
+        out_w.swap(swa_out_w);
+        out_b.swap(swa_out_b);
+    }
+
     nnue::Network qnet{};
+    qnet.hidden_size = HID;
     for (int i = 0; i < IN; ++i) {
         for (int h = 0; h < HID; ++h) {
             qnet.ft_weights[i][h] = static_cast<int16_t>(
@@ -342,6 +428,6 @@ int main(int argc, char** argv) {
         std::cerr << "Error: failed to save NNUE network to " << out_path << "\n";
         return 1;
     }
-    std::cout << "Saved quantized AEGISCK1 network to " << out_path << "\n";
+    std::cout << "Saved quantized AEGISCK" << (HID == 256 ? "2" : "1") << " network to " << out_path << "\n";
     return 0;
 }

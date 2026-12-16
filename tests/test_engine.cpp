@@ -187,13 +187,24 @@ int main() {
         SearchResult mpv = s.search(b, lim);
         CHECK(mpv.multipv.size() == 3, "Multi-PV returns 3 distinct lines");
 
-        // Exact solver on a tactical winning endgame
+        // Exact df-pn solver on a 4-piece TB endgame
         s.set_multipv(1);
         Board endg;
         endg.set_fen("B:WK1:BK14,K15");
         SolverResult sr = s.solve(endg, 20, 2000);
-        CHECK(sr.outcome == tb::WDL_WIN, "exact solver proves 2K vs 1K WIN");
-        CHECK(!sr.best_move.is_null(), "exact solver returns winning move");
+        CHECK(sr.outcome == tb::WDL_WIN, "df-pn solver proves 2K vs 1K WIN");
+        CHECK(!sr.best_move.is_null(), "df-pn solver returns winning move");
+
+        // Exact df-pn solver on a 5-piece position (beyond 4pc TB horizon -> proves via search into 4pc TB!)
+        Board endg5;
+        endg5.set_fen("B:WK1,22:BK14,K15,K18"); // Black has 3K vs 1K+1M -> overwhelming forced win into 4pc TB
+        SolverResult sr5 = s.solve(endg5, 24, 3000);
+        CHECK(sr5.outcome == tb::WDL_WIN, "df-pn solver proves 5-piece 3K vs 1K1M WIN");
+        CHECK(!sr5.best_move.is_null(), "df-pn 5-piece solver returns winning move");
+        CHECK(sr5.tbhits > 0, "df-pn 5-piece solver anchored by retrograde TB hits");
+
+        // Expanded opening book coverage
+        CHECK(book::position_count() >= 150, "expanded 3-move ballot book has >=150 positions");
     }
 
     std::cout << "AegisCheckers Test Suite: " << g_passed << " passed, " << g_failed << " failed.\n";

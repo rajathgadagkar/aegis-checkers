@@ -4,19 +4,20 @@
 
 Play live in your browser: **[https://rajathgadagkar.github.io/aegis-checkers/](https://rajathgadagkar.github.io/aegis-checkers/)**
 
-## Highlights (`v1.0.0`)
+## Highlights (`v2.0.0`)
 
-- **Zero External Dependencies**: Pure C++17 engine, built-in C++17 retrograde tablebase generator (`aegis-tbgen`), built-in C++17 self-play NNUE trainer (`aegis-nnue-trainer`), vanilla JS Web Studio, and Python match harness — compiles with `0` warnings under `-Wall -Wextra -Wpedantic`.
+- **Zero External Dependencies**: Pure C++17 engine, built-in C++17 retrograde tablebase generator (`aegis-tbgen`), built-in C++17 self-play + SWA NNUE trainer (`aegis-nnue-trainer`), vanilla JS Web Studio, and Python match harness — compiles with `0` warnings under `-Wall -Wextra -Wpedantic`.
+- **Empirically Verified Strength**: **`+133.6 Elo`** over `v1.0.0` (`+12 =17 -1`, `68.3%` @ `50 ms/move`, `OwnBook=false`), and **`+241+ Elo`** above baseline HCE (`v1.0.0` NNUE was `+107.5 Elo` over HCE).
 - **Exact Retrograde Endgame Tablebases (2..4-Piece Built-In, 5..6-Piece Generator)**:
   - Ships with a complete, mathematically exact **2..4-piece retrograde WDL database** (`tablebases/aegis-4pc.tb`, `41` slices, **`8,297,088` solved positions**, RLE-compressed to `1.3 MB`) loaded at startup in native builds and directly inside WebAssembly in the browser.
   - Includes a multi-threaded **2..6-piece retrograde generator** (`make tbgen` → `./aegis-tbgen --pieces 5` or `--pieces 6`) for expanding exact perfection even deeper into the endgame.
-- **Exact Endgame Solver (`solve`)**: Dedicated WDL proof solver anchored by the retrograde tablebases that mathematically proves **WIN**, **DRAW**, or **LOSS** and extracts an optimal forcing principal variation.
+- **True df-pn Exact Endgame Solver (`solve`)**: Dedicated **Depth-First Proof-Number Search (df-pn, Nagai 2002)** solver anchored by the exact retrograde tablebases (`include/solver.hpp`, `src/solver.cpp`) that mathematically proves **WIN**, **DRAW**, or **LOSS** — including 5+ piece positions beyond the tablebase horizon — and extracts optimal forcing PVs.
 - **Blazing 32-Bit Bitboard Core**: Single-instruction diagonal shifts, O(1) `has_captures()` forced-jump detection, 180-degree rotational color symmetry (`flip_bb`), and **28.3M+ nodes/sec** raw perft throughput verified bit-for-bit against OEIS A005163 through depth 10 (`18,391,564` nodes).
 - **Dual Evaluation Backends**:
-  - **SIMD-Accelerated NNUE (`AEGISCK1`)**: L1-cache-resident `(128 -> 128)x2 -> 8` SCReLU quantized `int16`/`int32` dual-perspective neural network (`networks/aegis-ck-v1.nnue`, `37 KB`) with **x86 AVX2** and **ARM NEON** SIMD inference and 8 material-phase output buckets.
+  - **2x-Wider SIMD NNUE Gen 2 (`AEGISCK2`, `networks/aegis-ck-v2.nnue`, `73 KB`)**: L2-resident `(128 -> 256)x2 -> 8` SCReLU quantized `int16`/`int32` dual-perspective neural network trained with cosine LR + SWA on `245,394` depth-8 self-play positions (`aegis-ck-v1.nnue` teacher + 4-piece TB adjudication), with 2x-unrolled **x86 AVX2** and **ARM NEON** SIMD inference and backward-compatible `AEGISCK1` loading.
   - **Tapered Checkers HCE Fallback**: Material, exchange bonus, Piece-Square Tables, back-rank defense patterns (Oreo, Bridge, Fortress), center control, mobility, single-corner trapped-king detection, bitboard runaway-man detection, wing balance, and endgame king-proximity mop-up.
-- **Modern Search**: **Lazy SMP** persistent worker thread pool (`Threads` `1–64`) with score+depth thread voting, 4-way 64-byte cache-line-aligned lockless atomic TT, Aspiration Windows, Multi-PV (`1–64`), forced-capture Quiescence Search, 1-reply forced-move & promotion extensions, IIR, RFP, Razoring, LMP, Futility Pruning, 1024-scaled fractional LMR, gravity-updated quiet history, killers, countermoves, and man-structure correction history.
-- **Grandmaster 3-Move Ballot & Classical Opening Book**: Built-in repertoire covering Old Fourteenth, Single Corner, Cross, Switcher, Laird & Lady, Glasgow, Ayrshire Lassie, Defiance, Souter, Whilter, Will o' the Wisp, Alma, Dyke, Double Corner, Denny, Bristol, Paisley, Edinburgh, Dundee, Kelso, and Second Double Corner — with automatic opening name detection.
+- **Modern Search (`v2.0.0`)**: **Lazy SMP** persistent worker thread pool (`Threads` `1–64`, `~4.0x` scaling to `7.77M+ nps` on 4 threads) with score+depth thread voting, 4-way 64-byte cache-line-aligned lockless atomic TT, Aspiration Windows, Multi-PV (`1–64`), forced-capture Quiescence Search, **Singular Extensions / Double Singular Extensions / Singular Multi-Cut / Negative Singular Extensions**, **ProbCut**, **1/2-Ply Continuation History**, **LMR-Depth History Leaf Pruning**, Capture-Cutoff Malus, 1-reply forced-move & promotion extensions, IIR, RFP (`d<=7`), Razoring, LMP (`d<=6`), Futility Pruning, 1024-scaled fractional LMR, gravity-updated quiet history, killers, countermoves, and man-structure correction history.
+- **Expanded 3-Move Ballot & Classical Opening Book**: `60+` deep Grandmaster lines (`150+` unique positions) covering all 7 opening moves (`9-13`, `9-14`, `10-14`, `10-15`, `11-15`, `11-16`, `12-16`) — Old Fourteenth, Single Corner, Cross, Switcher, Laird & Lady, Glasgow, Ayrshire Lassie, Defiance, Souter, Whilter, Will o' the Wisp, Alma, Dyke, Double Corner, Second Double Corner, Maid of the Mill, Centre, Fife, Pioneer, Nailor, Crescent Cross, Octopus, Wagram, Waterloo, White Dyke, Denny, Bristol, Paisley, Edinburgh, Dundee, and Kelso — with automatic opening name detection.
 
 ## About Solving Checkers
 
@@ -87,12 +88,20 @@ quit
 | `Threads` | `spin` | `1` | `1 - 64` | Number of Lazy SMP search threads |
 | `MultiPV` | `spin` | `1` | `1 - 64` | Number of ranked principal variation lines |
 | `UseNNUE` | `check` | `true` | `true / false` | Enable `(128 -> 128)x2 -> 8` SIMD SCReLU NNUE (auto-falls back to HCE if missing) |
-| `EvalFile` | `string` | `networks/aegis-ck-v1.nnue` | file path | Path to an `AEGISCK1` quantized NNUE network |
+| `EvalFile` | `string` | `networks/aegis-ck-v2.nnue` | file path | Path to an `AEGISCK2` / `AEGISCK1` quantized NNUE network |
 | `OwnBook` | `check` | `true` | `true / false` | Use built-in Grandmaster opening book |
 | `BookBestMove` | `check` | `false` | `true / false` | Always play the highest-weight book move |
 | `TBFile` | `string` | `tablebases/aegis-4pc.tb` | file path | Path to an `AEGISTB1` compressed retrograde tablebase |
 | `FortyMoveRule` | `check` | `true` | `true / false` | Enforce the WCDF 40-move (80-ply) draw rule |
 | `MoveOverhead` | `spin` | `25` | `0 - 5000` | Time management safety buffer in milliseconds |
+
+## Development Progression
+
+| Version | Key Additions | Bench (16p d12) | Measured Gain |
+| :--- | :--- | :---: | :---: |
+| `v1.0.0` (HCE) | 32-bit bitboards, Lazy SMP, 4-way lockless TT, PVS, LMR/RFP/LMP, exact 2..4-piece retrograde TB (`8.3M` pos), tapered HCE | `625,637` (`2.77M nps`) | Baseline |
+| `v1.0.0` (NNUE v1) | `AEGISCK1` `(128->128)x2->8` AVX2/NEON SCReLU NNUE (`aegis-ck-v1.nnue`, `37 KB`, `70k` d6 pos) | `676,034` (`2.19M nps`) | **+107.5 Elo** (`+8 =10 -2`, `65.0%`) |
+| `v2.0.0` | **df-pn Exact Endgame Solver**, **Singular Extensions / Multi-Cut / Negative SE**, **ProbCut**, **1/2-Ply ContHist**, **LMR-Depth Pruning**, **60+ line 3-Move Ballot Book**, & **`AEGISCK2` 256-Neuron SWA NNUE** (`aegis-ck-v2.nnue`, `73 KB`, `245k` d8 pos) | `881,540` (`4,744` TB hits, `1.26M nps`) | **+133.6 Elo** (`+12 =17 -1`, `68.3%`) |
 
 ## Verification & Benchmarks
 

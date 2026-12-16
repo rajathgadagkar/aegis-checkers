@@ -22,38 +22,44 @@ std::unique_ptr<Network> g_net;
 bool g_enabled = true;
 std::string g_path;
 
-inline void add_feature(int16_t* acc, const int16_t* w) {
+inline void add_feature(int16_t* acc, const int16_t* w, int hid) {
 #if defined(__AVX2__)
-    for (int i = 0; i < HIDDEN_SIZE; i += 16) {
+    for (int i = 0; i < hid; i += 16) {
         __m256i a = _mm256_load_si256(reinterpret_cast<const __m256i*>(acc + i));
         __m256i b = _mm256_load_si256(reinterpret_cast<const __m256i*>(w + i));
         _mm256_store_si256(reinterpret_cast<__m256i*>(acc + i), _mm256_add_epi16(a, b));
     }
 #elif defined(__ARM_NEON) || defined(__aarch64__)
-    for (int i = 0; i < HIDDEN_SIZE; i += 8) {
+    for (int i = 0; i < hid; i += 8) {
         int16x8_t a = vld1q_s16(acc + i);
         int16x8_t b = vld1q_s16(w + i);
         vst1q_s16(acc + i, vaddq_s16(a, b));
     }
 #else
-    for (int i = 0; i < HIDDEN_SIZE; ++i) {
+    for (int i = 0; i < hid; ++i) {
         acc[i] = static_cast<int16_t>(acc[i] + w[i]);
     }
 #endif
 }
 
-inline int32_t screlu_dot(const int16_t* acc, const int16_t* w) {
+inline int32_t screlu_dot(const int16_t* acc, const int16_t* w, int hid) {
 #if defined(__AVX2__)
     const __m256i zero = _mm256_setzero_si256();
     const __m256i qa   = _mm256_set1_epi16(static_cast<int16_t>(QA));
-    __m256i sum32 = _mm256_setzero_si256();
-    for (int i = 0; i < HIDDEN_SIZE; i += 16) {
-        __m256i v = _mm256_load_si256(reinterpret_cast<const __m256i*>(acc + i));
-        v = _mm256_min_epi16(_mm256_max_epi16(v, zero), qa);
-        __m256i wt = _mm256_load_si256(reinterpret_cast<const __m256i*>(w + i));
-        __m256i vw = _mm256_mullo_epi16(v, wt); // max 255 * 127 = 32385 fits in int16 if |wt|<=127
-        sum32 = _mm256_add_epi32(sum32, _mm256_madd_epi16(v, vw));
+    __m256i sum0 = _mm256_setzero_si256();
+    __m256i sum1 = _mm256_setzero_si256();
+    for (int i = 0; i < hid; i += 32) {
+        __m256i v0  = _mm256_min_epi16(_mm256_max_epi16(_mm256_load_si256(reinterpret_cast<const __m256i*>(acc + i)), zero), qa);
+        __m256i w0  = _mm256_load_si256(reinterpret_cast<const __m256i*>(w + i));
+        __m256i vw0 = _mm256_mullo_epi16(v0, w0);
+        sum0 = _mm256_add_epi32(sum0, _mm256_madd_epi16(v0, vw0));
+
+        __m256i v1  = _mm256_min_epi16(_mm256_max_epi16(_mm256_load_si256(reinterpret_cast<const __m256i*>(acc + i + 16)), zero), qa);
+        __m256i w1  = _mm256_load_si256(reinterpret_cast<const __m256i*>(w + i + 16));
+        __m256i vw1 = _mm256_mullo_epi16(v1, w1);
+        sum1 = _mm256_add_epi32(sum1, _mm256_madd_epi16(v1, vw1));
     }
+    __m256i sum32 = _mm256_add_epi32(sum0, sum1);
     __m128i lo = _mm256_castsi256_si128(sum32);
     __m128i hi = _mm256_extracti128_si256(sum32, 1);
     __m128i s  = _mm_add_epi32(lo, hi);
@@ -65,7 +71,7 @@ inline int32_t screlu_dot(const int16_t* acc, const int16_t* w) {
     const int16x8_t qa   = vdupq_n_s16(static_cast<int16_t>(QA));
     int32x4_t sum0 = vdupq_n_s32(0);
     int32x4_t sum1 = vdupq_n_s32(0);
-    for (int i = 0; i < HIDDEN_SIZE; i += 8) {
+    for (int i = 0; i < hid; i += 8) {
         int16x8_t v  = vminq_s16(vmaxq_s16(vld1q_s16(acc + i), zero), qa);
         int16x8_t wt = vld1q_s16(w + i);
         int16x8_t vw = vmulq_s16(v, wt);
@@ -77,7 +83,7 @@ inline int32_t screlu_dot(const int16_t* acc, const int16_t* w) {
            vgetq_lane_s32(tot, 2) + vgetq_lane_s32(tot, 3);
 #else
     int32_t sum = 0;
-    for (int i = 0; i < HIDDEN_SIZE; ++i) {
+    for (int i = 0; i < hid; ++i) {
         int32_t v = acc[i];
         if (v < 0) v = 0;
         else if (v > QA) v = QA;
@@ -95,7 +101,9 @@ bool load_network(const std::string& path, bool silent) {
 
     char magic[8] = {};
     ifs.read(magic, 8);
-    if (!ifs || std::memcmp(magic, "AEGISCK1", 8) != 0) {
+    bool is_v1 = (std::memcmp(magic, "AEGISCK1", 8) == 0);
+    bool is_v2 = (std::memcmp(magic, "AEGISCK2", 8) == 0);
+    if (!ifs || (!is_v1 && !is_v2)) {
         if (!silent) std::cerr << "info string Invalid NNUE header in " << path << "\n";
         return false;
     }
@@ -104,16 +112,27 @@ bool load_network(const std::string& path, bool silent) {
     ifs.read(reinterpret_cast<char*>(&in_sz), 2);
     ifs.read(reinterpret_cast<char*>(&hid_sz), 2);
     ifs.read(reinterpret_cast<char*>(&buckets), 2);
-    if (!ifs || in_sz != INPUT_SIZE || hid_sz != HIDDEN_SIZE || buckets != NUM_BUCKETS) {
+    if (!ifs || in_sz != INPUT_SIZE || buckets != NUM_BUCKETS ||
+        (hid_sz != 128 && hid_sz != 256)) {
         if (!silent) std::cerr << "info string Incompatible NNUE dimensions in " << path << "\n";
         return false;
     }
 
     auto net = std::make_unique<Network>();
-    ifs.read(reinterpret_cast<char*>(net->ft_weights), sizeof(net->ft_weights));
-    ifs.read(reinterpret_cast<char*>(net->ft_bias), sizeof(net->ft_bias));
-    ifs.read(reinterpret_cast<char*>(net->out_weights), sizeof(net->out_weights));
-    ifs.read(reinterpret_cast<char*>(net->out_bias), sizeof(net->out_bias));
+    net->hidden_size = static_cast<int>(hid_sz);
+
+    for (int i = 0; i < INPUT_SIZE; ++i) {
+        ifs.read(reinterpret_cast<char*>(net->ft_weights[i]),
+                 static_cast<std::streamsize>(hid_sz) * 2);
+    }
+    ifs.read(reinterpret_cast<char*>(net->ft_bias),
+             static_cast<std::streamsize>(hid_sz) * 2);
+    for (int b = 0; b < NUM_BUCKETS; ++b) {
+        ifs.read(reinterpret_cast<char*>(net->out_weights[b]),
+                 static_cast<std::streamsize>(2 * hid_sz) * 2);
+    }
+    ifs.read(reinterpret_cast<char*>(net->out_bias),
+             static_cast<std::streamsize>(NUM_BUCKETS) * 2);
     if (!ifs) return false;
 
     g_net = std::move(net);
@@ -125,34 +144,45 @@ bool save_network(const std::string& path, const Network& net) {
     std::ofstream ofs(path, std::ios::binary);
     if (!ofs) return false;
 
-    const char magic[8] = {'A','E','G','I','S','C','K','1'};
+    const int hid = net.hidden_size;
+    const char magic[8] = {'A','E','G','I','S','C','K', (hid == 256 ? '2' : '1')};
     uint16_t in_sz = INPUT_SIZE;
-    uint16_t hid_sz = HIDDEN_SIZE;
+    uint16_t hid_sz = static_cast<uint16_t>(hid);
     uint16_t buckets = NUM_BUCKETS;
 
     ofs.write(magic, 8);
     ofs.write(reinterpret_cast<const char*>(&in_sz), 2);
     ofs.write(reinterpret_cast<const char*>(&hid_sz), 2);
     ofs.write(reinterpret_cast<const char*>(&buckets), 2);
-    ofs.write(reinterpret_cast<const char*>(net.ft_weights), sizeof(net.ft_weights));
-    ofs.write(reinterpret_cast<const char*>(net.ft_bias), sizeof(net.ft_bias));
-    ofs.write(reinterpret_cast<const char*>(net.out_weights), sizeof(net.out_weights));
-    ofs.write(reinterpret_cast<const char*>(net.out_bias), sizeof(net.out_bias));
+    for (int i = 0; i < INPUT_SIZE; ++i) {
+        ofs.write(reinterpret_cast<const char*>(net.ft_weights[i]),
+                  static_cast<std::streamsize>(hid) * 2);
+    }
+    ofs.write(reinterpret_cast<const char*>(net.ft_bias),
+              static_cast<std::streamsize>(hid) * 2);
+    for (int b = 0; b < NUM_BUCKETS; ++b) {
+        ofs.write(reinterpret_cast<const char*>(net.out_weights[b]),
+                  static_cast<std::streamsize>(2 * hid) * 2);
+    }
+    ofs.write(reinterpret_cast<const char*>(net.out_bias),
+              static_cast<std::streamsize>(NUM_BUCKETS) * 2);
     return ofs.good();
 }
 
 void set_enabled(bool enabled) { g_enabled = enabled; }
 bool is_enabled() { return g_enabled; }
 bool is_loaded() { return g_net != nullptr; }
+int loaded_hidden_size() { return g_net ? g_net->hidden_size : 0; }
 std::string loaded_path() { return g_path; }
 
 int evaluate(const Board& b) {
     if (!g_net) return 0;
+    const int hid = g_net->hidden_size;
 
-    alignas(64) int16_t acc_b[HIDDEN_SIZE];
-    alignas(64) int16_t acc_w[HIDDEN_SIZE];
-    std::memcpy(acc_b, g_net->ft_bias, sizeof(acc_b));
-    std::memcpy(acc_w, g_net->ft_bias, sizeof(acc_w));
+    alignas(64) int16_t acc_b[MAX_HIDDEN_SIZE];
+    alignas(64) int16_t acc_w[MAX_HIDDEN_SIZE];
+    std::memcpy(acc_b, g_net->ft_bias, static_cast<size_t>(hid) * sizeof(int16_t));
+    std::memcpy(acc_w, g_net->ft_bias, static_cast<size_t>(hid) * sizeof(int16_t));
 
     Bitboard bm = b.men(BLACK);
     Bitboard bk = b.kings_of(BLACK);
@@ -161,23 +191,23 @@ int evaluate(const Board& b) {
 
     while (bm) {
         Square s = pop_lsb(bm);
-        add_feature(acc_b, g_net->ft_weights[feature_index(BLACK, BLACK, MAN, s)]);
-        add_feature(acc_w, g_net->ft_weights[feature_index(WHITE, BLACK, MAN, s)]);
+        add_feature(acc_b, g_net->ft_weights[feature_index(BLACK, BLACK, MAN, s)], hid);
+        add_feature(acc_w, g_net->ft_weights[feature_index(WHITE, BLACK, MAN, s)], hid);
     }
     while (bk) {
         Square s = pop_lsb(bk);
-        add_feature(acc_b, g_net->ft_weights[feature_index(BLACK, BLACK, KING, s)]);
-        add_feature(acc_w, g_net->ft_weights[feature_index(WHITE, BLACK, KING, s)]);
+        add_feature(acc_b, g_net->ft_weights[feature_index(BLACK, BLACK, KING, s)], hid);
+        add_feature(acc_w, g_net->ft_weights[feature_index(WHITE, BLACK, KING, s)], hid);
     }
     while (wm) {
         Square s = pop_lsb(wm);
-        add_feature(acc_b, g_net->ft_weights[feature_index(BLACK, WHITE, MAN, s)]);
-        add_feature(acc_w, g_net->ft_weights[feature_index(WHITE, WHITE, MAN, s)]);
+        add_feature(acc_b, g_net->ft_weights[feature_index(BLACK, WHITE, MAN, s)], hid);
+        add_feature(acc_w, g_net->ft_weights[feature_index(WHITE, WHITE, MAN, s)], hid);
     }
     while (wk) {
         Square s = pop_lsb(wk);
-        add_feature(acc_b, g_net->ft_weights[feature_index(BLACK, WHITE, KING, s)]);
-        add_feature(acc_w, g_net->ft_weights[feature_index(WHITE, WHITE, KING, s)]);
+        add_feature(acc_b, g_net->ft_weights[feature_index(BLACK, WHITE, KING, s)], hid);
+        add_feature(acc_w, g_net->ft_weights[feature_index(WHITE, WHITE, KING, s)], hid);
     }
 
     const int bucket = output_bucket(b.piece_count());
@@ -186,7 +216,7 @@ int evaluate(const Board& b) {
     const int16_t* stm_acc = (b.side_to_move() == BLACK) ? acc_b : acc_w;
     const int16_t* opp_acc = (b.side_to_move() == BLACK) ? acc_w : acc_b;
 
-    int32_t sum = screlu_dot(stm_acc, ow) + screlu_dot(opp_acc, ow + HIDDEN_SIZE);
+    int32_t sum = screlu_dot(stm_acc, ow, hid) + screlu_dot(opp_acc, ow + hid, hid);
     int32_t out = (sum / QA + static_cast<int32_t>(g_net->out_bias[bucket])) * SCALE / (QA * QB);
 
     if (out > SCORE_TB_WIN_IN_MAX - 100) out = SCORE_TB_WIN_IN_MAX - 100;

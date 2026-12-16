@@ -601,11 +601,11 @@
       <!-- SOLVER TAB -->
       <div class="card hidden" id="tab-solve">
         <div class="card-title">
-          <span>Exact WDL Endgame Solver</span>
-          <span class="badge ok">2–4pc Retrograde TB</span>
+          <span>df-pn Exact Endgame Solver</span>
+          <span class="badge ok">df-pn + 4pc TB</span>
         </div>
         <div style="font-size: 0.8rem; color: var(--muted); line-height: 1.45;">
-          Anchored by an 8.3M-position exact retrograde 2–4 piece database, AegisCheckers mathematically proves <strong>WIN</strong>, <strong>DRAW</strong>, or <strong>LOSS</strong> and extracts an optimal forcing line.
+          Runs <strong>Depth-First Proof-Number Search (df-pn)</strong> anchored by an 8.3M-position exact 2–4 piece retrograde database to mathematically prove <strong>WIN</strong>, <strong>DRAW</strong>, or <strong>LOSS</strong> — even in 5+ piece positions beyond the tablebase horizon.
         </div>
         <div class="row">
           <button class="btn primary" id="btnSolve" style="flex:1">Prove Exact Outcome</button>
@@ -613,10 +613,11 @@
         <div id="solveOutput" class="status-banner" style="font-family: ui-monospace, monospace; font-size: 0.79rem;">
           Ready to solve current position.
         </div>
-        <div class="card-title">Classic Presets &amp; Custom FEN</div>
+        <div class="card-title">Classic Studies &amp; Custom FEN</div>
         <div class="row">
+          <button class="btn sm preset-btn" data-fen="B:WK1,22:BK14,K15,K18">5pc 3K vs 1K1M</button>
+          <button class="btn sm preset-btn" data-fen="B:W28,K30:B20,K27">First Position</button>
           <button class="btn sm preset-btn" data-fen="B:WK1:BK14,K15">2K vs 1K</button>
-          <button class="btn sm preset-btn" data-fen="B:WK4:BK14,K15,K18">3K vs 1K</button>
           <button class="btn sm preset-btn" data-fen="B:WK19:BK14">1K vs 1K</button>
           <button class="btn sm preset-btn" data-fen="B:W14,15,22,23:BK10">4-Jump Diamond</button>
           <button class="btn sm preset-btn" data-fen="B:W21,22,23,24,25,26,27,28,29,30,31,32:B1,2,3,4,5,6,7,8,9,10,11,12">Startpos</button>
