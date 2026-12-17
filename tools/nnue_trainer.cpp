@@ -14,6 +14,7 @@
 #include <cmath>
 #include <iostream>
 #include <mutex>
+#include <fstream>
 #include <random>
 #include <string>
 #include <thread>
@@ -49,6 +50,10 @@ int main(int argc, char** argv) {
     double wdl_blend = 0.25;
     std::string selfplay_net;
     std::string out_path = "networks/aegis-ck-v2.nnue";
+    uint64_t seed = 0;                 // vary per batch so accumulated datasets don't duplicate games
+    std::string save_data;             // append generated samples (binary) to this file
+    std::vector<std::string> load_data; // extra sample files to train on
+    std::string init_net;              // warm-start weights from an existing .nnue
 
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
@@ -61,6 +66,10 @@ int main(int argc, char** argv) {
         else if (a == "--wdl" && i + 1 < argc) wdl_blend = std::stod(argv[++i]);
         else if (a == "--selfplay-net" && i + 1 < argc) selfplay_net = argv[++i];
         else if (a == "--out" && i + 1 < argc) out_path = argv[++i];
+        else if (a == "--seed" && i + 1 < argc) seed = std::stoull(argv[++i]);
+        else if (a == "--save-data" && i + 1 < argc) save_data = argv[++i];
+        else if (a == "--load-data" && i + 1 < argc) load_data.push_back(argv[++i]);
+        else if (a == "--init" && i + 1 < argc) init_net = argv[++i];
     }
 
     if (hidden_size != 128 && hidden_size != 256) hidden_size = 256;
@@ -87,7 +96,7 @@ int main(int argc, char** argv) {
 
     auto gen_worker = [&](int tid) {
         Searcher searcher(4, 1);
-        std::mt19937_64 rng(0xAE625000ULL + static_cast<uint64_t>(tid) * 7919ULL);
+        std::mt19937_64 rng(0xAE625000ULL + static_cast<uint64_t>(tid) * 7919ULL + seed * 0x9E3779B97F4A7C15ULL);
         std::vector<Sample> local_train, local_val;
 
         while (true) {
@@ -185,6 +194,31 @@ int main(int argc, char** argv) {
 
     std::cout << "Collected " << train_ds.size() << " train + " << val_ds.size()
               << " val quiet positions in " << gen_ms << " ms.\n" << std::flush;
+
+    // Persist freshly generated samples (append) so datasets can be built across runs
+    if (!save_data.empty() && (!train_ds.empty() || !val_ds.empty())) {
+        std::ofstream ofs(save_data, std::ios::binary | std::ios::app);
+        for (int pass = 0; pass < 2; ++pass) {
+            const auto& ds = pass ? val_ds : train_ds;
+            uint8_t flag = static_cast<uint8_t>(pass);
+            for (const auto& smp : ds) {
+                ofs.write(reinterpret_cast<const char*>(&smp), sizeof(Sample));
+                ofs.write(reinterpret_cast<const char*>(&flag), 1);
+            }
+        }
+        std::cout << "Appended samples to " << save_data << "\n";
+    }
+    for (const auto& path : load_data) {
+        std::ifstream ifs(path, std::ios::binary);
+        size_t nt = 0, nv = 0;
+        Sample smp; uint8_t flag;
+        while (ifs.read(reinterpret_cast<char*>(&smp), sizeof(Sample)) &&
+               ifs.read(reinterpret_cast<char*>(&flag), 1)) {
+            if (flag) { val_ds.push_back(smp); ++nv; } else { train_ds.push_back(smp); ++nt; }
+        }
+        std::cout << "Loaded " << nt << " train + " << nv << " val samples from " << path << "\n";
+    }
+    std::cout << "Dataset: " << train_ds.size() << " train / " << val_ds.size() << " val\n" << std::flush;
     if (train_ds.empty()) return 1;
 
     constexpr int IN = nnue::INPUT_SIZE;
@@ -206,6 +240,7 @@ int main(int argc, char** argv) {
     std::normal_distribution<float> dist_out(0.0f, 0.04f);
     for (auto& x : ft_w) x = dist_ft(rng);
     for (auto& x : out_w) x = dist_out(rng);
+
 
     const double k_scale = 1.0 / 250.0;
     const int batch_size = 256;
@@ -255,6 +290,25 @@ int main(int argc, char** argv) {
         }
         return loss / static_cast<double>(ds.size());
     };
+
+    // Warm start: dequantize an existing network so training refines rather than restarts
+    if (!init_net.empty()) {
+        if (!nnue::load_network(init_net, true) || !nnue::loaded_network() ||
+            nnue::loaded_network()->hidden_size != HID) {
+            std::cerr << "Error: --init network missing or hidden size mismatch\n";
+            return 1;
+        }
+        const nnue::Network* n = nnue::loaded_network();
+        for (int i = 0; i < IN; ++i)
+            for (int h = 0; h < HID; ++h) ft_w[i * HID + h] = n->ft_weights[i][h] / float(nnue::QA);
+        for (int h = 0; h < HID; ++h) ft_b[h] = n->ft_bias[h] / float(nnue::QA);
+        for (int b = 0; b < BKT; ++b) {
+            for (int h = 0; h < 2 * HID; ++h) out_w[b * 2 * HID + h] = n->out_weights[b][h] / float(nnue::QB);
+            out_b[b] = n->out_bias[b] / float(nnue::QA * nnue::QB);
+        }
+        std::cout << "Warm-started from " << init_net << " (val MSE "
+                  << eval_mse(val_ds, ft_w, ft_b, out_w, out_b) << ")\n" << std::flush;
+    }
 
     std::vector<float> acc_s(HID), acc_o(HID), act_s(HID), act_o(HID), d_acc_s(HID), d_acc_o(HID);
 

@@ -88,6 +88,7 @@ bool is_enabled();
 bool is_loaded();
 int loaded_hidden_size();
 std::string loaded_path();
+const Network* loaded_network(); // nullptr if none (used by trainer --init)
 
 // Standalone full-refresh evaluation (for testing / CLI `d`)
 int evaluate(const Board& b);

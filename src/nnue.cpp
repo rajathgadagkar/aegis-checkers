@@ -519,6 +519,7 @@ bool is_enabled() { return g_enabled; }
 bool is_loaded() { return g_net != nullptr; }
 int loaded_hidden_size() { return g_net ? g_net->hidden_size : 0; }
 std::string loaded_path() { return g_path; }
+const Network* loaded_network() { return g_net.get(); }
 
 int evaluate(const Board& b) {
     if (!g_net) return 0;

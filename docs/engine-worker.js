@@ -52,9 +52,10 @@ async function initWasm() {
       printErr: () => {}
     });
 
-    // Fetch NNUE v4 weights (v3/v2/v1 fallback) and 4-piece retrograde TB in parallel
+    // Fetch NNUE v5 weights (v4/v3/v2/v1 fallback) and 4-piece retrograde TB in parallel
     const [nnueBuf, tbBuf] = await Promise.all([
-      fetch('aegis-ck-v4.nnue').then(r => r.ok ? r.arrayBuffer() : null)
+      fetch('aegis-ck-v5.nnue').then(r => r.ok ? r.arrayBuffer() : null)
+        .then(buf => buf || fetch('aegis-ck-v4.nnue').then(r => r.ok ? r.arrayBuffer() : null))
         .then(buf => buf || fetch('aegis-ck-v3.nnue').then(r => r.ok ? r.arrayBuffer() : null))
         .then(buf => buf || fetch('aegis-ck-v2.nnue').then(r => r.ok ? r.arrayBuffer() : null))
         .then(buf => buf || fetch('aegis-ck-v1.nnue').then(r => r.ok ? r.arrayBuffer() : null))
@@ -63,7 +64,7 @@ async function initWasm() {
     ]);
 
     if (nnueBuf && wasmMod.FS) {
-      wasmMod.FS.writeFile('/aegis-ck-v4.nnue', new Uint8Array(nnueBuf));
+      wasmMod.FS.writeFile('/aegis-ck-v5.nnue', new Uint8Array(nnueBuf));
     }
     if (tbBuf && wasmMod.FS) {
       wasmMod.FS.writeFile('/aegis-4pc.tb', new Uint8Array(tbBuf));
@@ -72,7 +73,7 @@ async function initWasm() {
     wasmMod.ccall('aegis_init', 'number', ['number'], [32]);
 
     if (nnueBuf) {
-      nnueLoaded = wasmMod.ccall('aegis_load_nnue', 'number', ['string'], ['/aegis-ck-v4.nnue']) === 1;
+      nnueLoaded = wasmMod.ccall('aegis_load_nnue', 'number', ['string'], ['/aegis-ck-v5.nnue']) === 1;
     }
     if (tbBuf) {
       wasmMod.ccall('aegis_load_tb', 'number', ['string'], ['/aegis-4pc.tb']);

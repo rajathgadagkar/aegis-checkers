@@ -20,8 +20,10 @@ UCIEngine::UCIEngine() : searcher_(32, 1) {
     book::init();
     tb::init();
 
-    // Auto-load default NNUE network if present (v4 preferred, v3/v2/v1 fallback)
+    // Auto-load default NNUE network if present (v5 preferred, v4/v3/v2/v1 fallback)
     const char* default_nets[] = {
+        "networks/aegis-ck-v5.nnue",
+        "/aegis-ck-v5.nnue",
         "networks/aegis-ck-v4.nnue",
         "/aegis-ck-v4.nnue",
         "networks/aegis-ck-v3.nnue",
@@ -84,7 +86,7 @@ void UCIEngine::handle_command(const std::string& line) {
         println("option name Threads type spin default 1 min 1 max 64");
         println("option name MultiPV type spin default 1 min 1 max 64");
         println("option name UseNNUE type check default true");
-        println("option name EvalFile type string default networks/aegis-ck-v4.nnue");
+        println("option name EvalFile type string default networks/aegis-ck-v5.nnue");
         println("option name OwnBook type check default true");
         println("option name BookBestMove type check default false");
         println("option name TBFile type string default tablebases/aegis-4pc.tb");

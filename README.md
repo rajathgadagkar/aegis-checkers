@@ -4,11 +4,11 @@
 
 ### A superhuman, from-scratch C++17 English Draughts engine, df-pn exact solver &amp; in-browser Studio
 
-`v2.3.0` &middot; `~+370 Elo vs HCE` &middot; `8.3M Exact TB` &middot; `df-pn Solver` &middot; `Pure C++17` &middot; `WASM SIMD128 Studio` &middot; `GPLv3`
+`v2.4.0` &middot; `~+386 Elo vs HCE` &middot; `8.3M Exact TB` &middot; `df-pn Solver` &middot; `Pure C++17` &middot; `WASM SIMD128 Studio` &middot; `GPLv3`
 
 <br>
 
-**[▶ Launch Live Web Studio](https://rajathgadagkar.github.io/aegis-checkers/)** &nbsp;&middot;&nbsp; **[Overview](#what-is-aegischeckers)** &nbsp;&middot;&nbsp; **[Highlights](#highlights-v230)** &nbsp;&middot;&nbsp; **[Quick Start](#quick-start)** &nbsp;&middot;&nbsp; **[Architecture](#engine-architecture)** &nbsp;&middot;&nbsp; **[Options](#engine-options)** &nbsp;&middot;&nbsp; **[Progression](#development-progression)**
+**[▶ Launch Live Web Studio](https://rajathgadagkar.github.io/aegis-checkers/)** &nbsp;&middot;&nbsp; **[Overview](#what-is-aegischeckers)** &nbsp;&middot;&nbsp; **[Highlights](#highlights-v240)** &nbsp;&middot;&nbsp; **[Quick Start](#quick-start)** &nbsp;&middot;&nbsp; **[Architecture](#engine-architecture)** &nbsp;&middot;&nbsp; **[Options](#engine-options)** &nbsp;&middot;&nbsp; **[Progression](#development-progression)**
 
 </div>
 
@@ -28,7 +28,7 @@ Whether you want to challenge a Grandmaster-strength checkers AI, analyze a game
 Every strong draughts engine combines three pillars &mdash; **Search**, **Evaluation**, and **Exact Endgame Knowledge**:
 
 1. **Deep, selective search (`2.1M+ nps` single-threaded, `452k` depth-12 bench nodes, `~4.0x` Lazy SMP scaling):** Built on a 32-bit bitboard core (`28.3M+ nps` raw perft), AegisCheckers reaches **18&ndash;22+ ply (31+ selective ply)** in under a second using Verification-Guarded Null-Move Pruning, Singular Extensions, Multi-Cut, O(1)-prefiltered ProbCut, Quiescence TT, 3-table (Man + King + PrevMove) Correction History, King-Aware Capture History, and Piece-Type-Aware 1/2-ply Continuation History.
-2. **Lazy incremental SIMD neural network (NNUE):** Evaluates positions with a compact, L2-resident `(128 -> 256)x2 -> 8` SCReLU neural network (`aegis-ck-v4.nnue`, `73 KB`) using a **zero-copy null-move lazy accumulator stack**, **fused single-capture `sub_add_sub_feature`**, and **4-accumulator AVX2 / ARM NEON / WASM SIMD128 `screlu_dot_dual`** &mdash; with an automatic tapered Handcrafted Evaluation (HCE) fallback.
+2. **Lazy incremental SIMD neural network (NNUE):** Evaluates positions with a compact, L2-resident `(128 -> 256)x2 -> 8` SCReLU neural network (`aegis-ck-v5.nnue`, `73 KB`, warm-start fine-tuned on `710k` depth-12 positions) using a **zero-copy null-move lazy accumulator stack**, **fused single-capture `sub_add_sub_feature`**, and **4-accumulator AVX2 / ARM NEON / WASM SIMD128 `screlu_dot_dual`** &mdash; with an automatic tapered Handcrafted Evaluation (HCE) fallback.
 3. **Exact retrograde tablebases &amp; df-pn solver:** Ships out of the box with a complete, mathematically exact **2&ndash;4-piece retrograde WDL database** (`8,297,088` solved positions, RLE-compressed to `1.3 MB`) paired with a **Depth-First Proof-Number Search (`df-pn`)** solver and **TB Fighting Draw / Swindle Mode**.
 
 Every search optimization and NNUE generation is validated head-to-head against its predecessor (`scripts/match.py`) and backed by an automated suite of **80 unit, perft, rules, tablebase, Lazy SMP, lazy-NNUE parity, and df-pn solver tests** across Linux, macOS, Windows, ASan+UBSan, and TSan.
@@ -38,11 +38,11 @@ Every search optimization and NNUE generation is validated head-to-head against 
 
 ---
 
-## Highlights (`v2.3.0`)
+## Highlights (`v2.4.0`)
 
 | Area | Specification &amp; Verified Metrics |
 | :--- | :--- |
-| **Verified Strength** | **`+34.9 Elo`** over `v2.2.0` (`+7 =30 -3`, `55.0%` @ `40 ms/move`, `OwnBook=false`) &middot; **`+34.9 Elo`** in `v2.2.0` &middot; **`+58.5 Elo`** in `v2.1.0` &middot; **`+133.6 Elo`** in `v2.0.0` &middot; **`+107.5 Elo`** in `v1.0.0` NNUE &mdash; **`~+370 Elo` cumulative** above baseline HCE |
+| **Verified Strength** | **`+16.0 Elo`** over `v2.3.0` (`+14 =131 -7`, `52.3%`, `93.7% LOS` over 152 games @ `40`/`100 ms`, `OwnBook=false`) &middot; **`+34.9 Elo`** in `v2.3.0` &middot; **`+34.9 Elo`** in `v2.2.0` &middot; **`+58.5 Elo`** in `v2.1.0` &middot; **`+133.6 Elo`** in `v2.0.0` &middot; **`+107.5 Elo`** in `v1.0.0` NNUE &mdash; **`~+386 Elo` cumulative** above baseline HCE |
 | **Throughput** | **`452,514` nodes** on 16-pos depth-12 `bench` (**`-3.7%` nodes**, **`+36.5%` TB hits** at `2,626`, `~2.1M nps`) &middot; **Native WASM SIMD128** (`<wasm_simd128.h>`) in-browser NNUE &middot; **`~4.0x` Lazy SMP scaling** &middot; **`28.3M+ nps`** raw bitboard perft |
 | **Evaluation** | **Lazy Incremental SIMD NNUE Gen 4** (`AEGISCK2`, `(128 -> 256)x2 -> 8` SCReLU, `73 KB`, AdamW + cosine LR + SWA on `200,274` depth-11 self-play positions) with **zero-copy null-move accumulator passthrough**, **fused single-capture `sub_add_sub_feature`**, and **4-acc AVX2 / ARM NEON / WASM SIMD128 `screlu_dot_dual`** (`0 cp` parity) |
 | **Exact Tablebases &amp; Solver** | Built-in **2..4-piece exact retrograde WDL database** (`tablebases/aegis-4pc.tb`, `41` slices, **`8,297,088` positions**, `1.3 MB`) with **TB Fighting Draw &amp; Swindle Mode** + multi-threaded **2..6-piece generator** (`aegis-tbgen`) + **Nagai df-pn Exact Endgame Solver** (`solve`) |
@@ -137,7 +137,7 @@ AegisCheckers implements a non-blocking, dedicated-thread UCI-style Checkers pro
 | `Threads` | `spin` | `1` | `1 - 64` | Number of Lazy SMP search threads |
 | `MultiPV` | `spin` | `1` | `1 - 64` | Number of ranked principal variation lines |
 | `UseNNUE` | `check` | `true` | `true / false` | Enable `(128 -> 256)x2 -> 8` lazy SIMD SCReLU NNUE (auto-falls back to HCE if missing) |
-| `EvalFile` | `string` | `networks/aegis-ck-v4.nnue` | file path | Path to an `AEGISCK2` / `AEGISCK1` quantized NNUE network |
+| `EvalFile` | `string` | `networks/aegis-ck-v5.nnue` | file path | Path to an `AEGISCK2` / `AEGISCK1` quantized NNUE network |
 | `OwnBook` | `check` | `true` | `true / false` | Use built-in Grandmaster 3-move ballot &amp; classical opening book |
 | `BookBestMove` | `check` | `false` | `true / false` | Always play the highest-weight book move |
 | `TBFile` | `string` | `tablebases/aegis-4pc.tb` | file path | Path to an `AEGISTB1` compressed retrograde tablebase |
@@ -177,9 +177,9 @@ python3 scripts/match.py ./aegis-checkers-new ./aegis-checkers-old --games 40 --
 
 ---
 
-## Web Playground, Analysis &amp; Exact Solver Studio (`v2.3.0`)
+## Web Playground, Analysis &amp; Exact Solver Studio (`v2.4.0`)
 
-The `docs/` directory hosts a zero-dependency GitHub Pages Checkers Studio powered directly by the real C++17 **AegisCheckers `v2.3.0` + `aegis-ck-v4.nnue` + `aegis-4pc.tb`** engine compiled to WebAssembly with **native `<wasm_simd128.h>` NNUE kernels** (`make wasm`, `-O3 -msimd128`), running inside a dedicated Web Worker:
+The `docs/` directory hosts a zero-dependency GitHub Pages Checkers Studio powered directly by the real C++17 **AegisCheckers `v2.4.0` + `aegis-ck-v5.nnue` + `aegis-4pc.tb`** engine compiled to WebAssembly with **native `<wasm_simd128.h>` NNUE kernels** (`make wasm`, `-O3 -msimd128`), running inside a dedicated Web Worker:
 
 - **Play Mode**: Play as Black or White (or 2-player Pass &amp; Play) with Bullet (`1+0`), Blitz (`3+2`, `5+0`), Rapid (`10+5`), and Unlimited clocks, 5 strength presets (`Casual` through `Aegis Max`), forced-jump visual highlighting, opening name detector, Undo, Flip, Resign, 4 board themes (`Walnut`, `Emerald`, `Slate`, `Midnight`), and toggleable PDN square numbering (`1–32`).
 - **Analysis &amp; Full-Game Review**: Live **Multi-PV (`1` / `2` / `3` lines)** with clickable variations and layered SVG board arrows, smooth evaluation bar &amp; SVG eval graph, exact `TB WIN` / `TB DRAW` / `TB LOSS` badges, and one-click **Review Game** computing Black &amp; White Accuracy % and move quality badges (`★`, `?!`, `?`, `??`).
@@ -199,6 +199,7 @@ Every major search, speed, and NNUE milestone is measured head-to-head against i
 | `v2.1.0` | **Lazy Incremental AVX2/NEON NNUE Accumulator Stack** (`+59.5%` NPS, 64-byte aligned fused `sub_add_feature`), **Quiescence TT** + depth-0 replacement guard, **TT-Score Eval Refinement**, **King-Structure CorrHist**, **Piece-Type-To History**, `MAX_MOVES=64`, &amp; **NNUE Gen 3** (`aegis-ck-v3.nnue`, `223k` d9 pos) | `1,037,454` (`467 ms`, `2.22M nps`) | **+58.5 Elo** (`+6 =23 -1`, `58.3%`) |
 | `v2.2.0` | **Zero-Copy `emplace_quiet`**, **2x-Unrolled 64-Byte AVX2/NEON NNUE**, **Verification-Guarded NMP** (`-54.7%` nodes, `2.16x` faster bench), **`opp_worsening` RFP/LMR**, **NodeTM**, **TB Fighting Draw / Swindle Mode**, &amp; **AdamW SWA NNUE Gen 4** (`aegis-ck-v4.nnue`, `200k` d11 pos) | `469,769` (`216 ms`, `2.17M nps`) | **+34.9 Elo** (`+5 =34 -1`, `55.0%`) |
 | `v2.3.0` | **Native WASM SIMD128 NNUE**, **Zero-Copy Null-Move Accumulator**, **Fused Single-Capture `sub_add_sub_feature`**, **4-Acc `screlu_dot_dual`**, **O(1) ProbCut Pre-Filter**, **King-Aware Capture History**, **Piece-Type-Aware 1/2-Ply ContHist**, **3-Table (Man+King+PrevMove) CorrHist**, **TT-Tactical LMR**, **LMR Futility**, &amp; **Deeper/Shallower Re-Search** | `452,514` (`2,626` TB hits, `2.1M nps`) | **+34.9 Elo** (`+7 =30 -3`, `55.0%`) |
+| `v2.4.0` | **NNUE Gen 5 (`aegis-ck-v5.nnue`)** warm-start fine-tuned on **710,266 depth-12 self-play positions** (9,600 games, Val MSE `0.00717 → 0.00526`), **Dataset Persistence &amp; Warm-Start Trainer (`--save-data`/`--load-data`/`--init`/`--seed`)**, &amp; **Parallel 4-Ply Opening Match Runner (`scripts/pmatch.py`)** | `378,952` (`186 ms`, `2,836` TB hits, `-16.3%` nodes) | **+16.0 Elo** (`+14 =131 -7`, `93.7% LOS`, `n=152`) |
 
 ---
 
@@ -209,6 +210,7 @@ Every major search, speed, and NNUE milestone is measured head-to-head against i
 - [x] `v2.1.0`: **Lazy Incremental AVX2/NEON NNUE Accumulator Stack** (`+59.5%` NPS), Quiescence TT, TT-score eval refinement, King-Structure CorrHist, Piece-Type-To History, and depth-9 NNUE Gen 3 (`+58.5 Elo`)
 - [x] `v2.2.0`: Zero-copy `emplace_quiet`, 2x-unrolled 64-byte SIMD NNUE, Verification-Guarded NMP (`2.16x` faster bench), `opp_worsening` RFP/LMR, NodeTM, TB Fighting Draw / Swindle Mode, and depth-11 AdamW SWA NNUE Gen 4 (`+34.9 Elo`)
 - [x] `v2.3.0`: Native WASM SIMD128 NNUE, zero-copy null-move accumulator, fused single-capture SIMD, O(1) ProbCut pre-filter, king-aware capture history, piece-type-aware ContHist, 3-table CorrHist, TT-tactical LMR, LMR futility, and deeper/shallower re-search (`+34.9 Elo`)
+- [x] `v2.4.0`: NNUE Gen 5 (`aegis-ck-v5.nnue`) warm-start fine-tuned on 710k depth-12 self-play positions (`+16.0 Elo`, `-16.3%` bench nodes), dataset persistence &amp; warm-start trainer, and parallel 4-ply match runner
 - [ ] Memory-mapped streaming `AEGISTB2` 6–8 piece WDL tablebase support &amp; pre-computed 5-piece release asset
 - [ ] SPSA search parameter tuning &amp; multi-million-position deeper self-play NNUE (`aegis-ck-v5.nnue`)
 
