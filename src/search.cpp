@@ -203,7 +203,9 @@ int Searcher::qsearch(Worker& w, Board& b, int alpha, int beta, int ply) {
     if (!has_captures(b)) {
         int raw_eval = (tte.hit && tte.static_eval != SCORE_NONE) ? tte.static_eval : eval_pos(w, b, ply);
         const Color us = b.side_to_move();
-        int corr = (w.corr_hist[us][b.man_hash() & 4095u] + w.king_corr_hist[us][b.king_hash() & 4095u]) / 8;
+        const Move prev_mv = (ply > 0) ? w.move_stack[ply - 1] : Move::null_move();
+        int prev_corr = (!prev_mv.is_null()) ? w.prev_corr_hist[us][prev_mv.from][prev_mv.to] / 2 : 0;
+        int corr = (w.corr_hist[us][b.man_hash() & 4095u] + w.king_corr_hist[us][b.king_hash() & 4095u] + prev_corr) / 8;
         int stand_pat = std::clamp(raw_eval + corr, -SCORE_TB_WIN_IN_MAX + 1, SCORE_TB_WIN_IN_MAX - 1);
         if (tte.hit && std::abs(tte.score) < SCORE_TB_WIN_IN_MAX) {
             if (tte.bound == BOUND_EXACT ||
@@ -221,12 +223,18 @@ int Searcher::qsearch(Worker& w, Board& b, int alpha, int beta, int ply) {
         return eval_pos(w, b, ply);
     }
 
-    // Order TT capture first, then multi-jumps & promotions
+    // Order TT capture first, then multi-jumps, king captures, promotions & capture history
     if (caps.count > 1) {
+        const Color us = b.side_to_move();
+        const Bitboard kings_bb = b.kings();
         uint16_t tt_mv = tte.hit ? tte.move_packed : 0;
-        std::sort(caps.begin(), caps.end(), [tt_mv](const Move& a, const Move& b_mv) {
-            int ca = (a.packed() == tt_mv ? 100 : 0) + popcount(a.captured) * 4 + (a.is_promo() ? 6 : 0);
-            int cb = (b_mv.packed() == tt_mv ? 100 : 0) + popcount(b_mv.captured) * 4 + (b_mv.is_promo() ? 6 : 0);
+        std::sort(caps.begin(), caps.end(), [tt_mv, kings_bb, us, &w](const Move& a, const Move& b_mv) {
+            int ca = (a.packed() == tt_mv ? 10000 : 0) +
+                     popcount(a.captured) * 100 + popcount(a.captured & kings_bb) * 60 +
+                     (a.is_promo() ? 80 : 0) + w.cap_hist[us][a.from][a.to] / 128;
+            int cb = (b_mv.packed() == tt_mv ? 10000 : 0) +
+                     popcount(b_mv.captured) * 100 + popcount(b_mv.captured & kings_bb) * 60 +
+                     (b_mv.is_promo() ? 80 : 0) + w.cap_hist[us][b_mv.from][b_mv.to] / 128;
             return ca > cb;
         });
     }
@@ -329,10 +337,15 @@ int Searcher::negamax(Worker& w, Board& b, int depth, int alpha, int beta, int p
     }
 
     const Color us = b.side_to_move();
+    const Move prev_mv   = (ply > 0) ? w.move_stack[ply - 1] : Move::null_move();
+    const PieceType prev_pt  = (ply > 0) ? w.pt_stack[ply - 1] : MAN;
+    const Move prev2_mv  = (ply > 1) ? w.move_stack[ply - 2] : Move::null_move();
+    const PieceType prev2_pt = (ply > 1) ? w.pt_stack[ply - 2] : MAN;
 
-    // Static evaluation (cached in TT when available) + 2-table (Man + King) Correction History
+    // Static evaluation (cached in TT when available) + 3-table (Man + King + PrevMove) Correction History
     int raw_eval = (tte.hit && tte.static_eval != SCORE_NONE) ? tte.static_eval : eval_pos(w, b, ply);
-    int corr = (w.corr_hist[us][b.man_hash() & 4095u] + w.king_corr_hist[us][b.king_hash() & 4095u]) / 8;
+    int prev_corr = (!prev_mv.is_null()) ? w.prev_corr_hist[us][prev_mv.from][prev_mv.to] / 2 : 0;
+    int corr = (w.corr_hist[us][b.man_hash() & 4095u] + w.king_corr_hist[us][b.king_hash() & 4095u] + prev_corr) / 8;
     int static_eval = std::clamp(raw_eval + corr, -SCORE_TB_WIN_IN_MAX + 1, SCORE_TB_WIN_IN_MAX - 1);
     w.static_eval_stack[ply] = static_eval;
 
@@ -368,6 +381,7 @@ int Searcher::negamax(Worker& w, Board& b, int depth, int alpha, int beta, int p
         std::abs(beta) < SCORE_TB_WIN_IN_MAX) {
         int R = 2 + depth / 4 + std::min(2, (eval - beta) / 180);
         w.move_stack[ply] = Move::null_move();
+        w.pt_stack[ply] = MAN;
         w.acc_stack.push_null(ply);
         b.make_null_move();
         tt_.prefetch(b.hash());
@@ -385,8 +399,10 @@ int Searcher::negamax(Worker& w, Board& b, int depth, int alpha, int beta, int p
         }
     }
 
-    // ProbCut (depth >= 5, non-PV, non-excluded): shallow verification on tactical captures/promos
-    if (!is_pv && !has_excluded && depth >= 5 && std::abs(beta) < SCORE_TB_WIN_IN_MAX) {
+    // ProbCut (depth >= 5, non-PV, non-excluded): O(1) pre-filter avoids quiet movegen when no promo exists
+    const Bitboard pre_promo_rank = (us == BLACK) ? BB_RANK_6 : BB_RANK_1;
+    const bool pc_eligible = in_capture || ((b.men(us) & pre_promo_rank) != 0);
+    if (!is_pv && !has_excluded && pc_eligible && depth >= 5 && std::abs(beta) < SCORE_TB_WIN_IN_MAX) {
         int pc_beta = beta + 150;
         if (!tte.hit || tte.depth < depth - 3 || tte.score >= pc_beta) {
             MoveList pc_moves;
@@ -398,6 +414,8 @@ int Searcher::negamax(Worker& w, Board& b, int depth, int alpha, int beta, int p
             for (int i = 0; i < pc_moves.count; ++i) {
                 const Move& pm = pc_moves[i];
                 if (!pm.is_capture() && !pm.is_promo()) continue;
+                w.move_stack[ply] = pm;
+                w.pt_stack[ply] = (b.kings() & sq_bb(pm.from)) ? KING : MAN;
                 w.acc_stack.push_move(ply, b, pm);
                 b.make_move(pm);
                 int qsc = -qsearch(w, b, -pc_beta, -pc_beta + 1, ply + 1);
@@ -432,19 +450,21 @@ int Searcher::negamax(Worker& w, Board& b, int depth, int alpha, int beta, int p
         return -SCORE_WIN + ply;
     }
 
-    // Score moves for ordering (TT -> Captures -> Promos -> Killers -> CM -> FromTo + PieceTypeTo + 1/2-ply ContHist)
+    // Score moves for ordering (TT -> King-aware Captures + CapHist -> Promos -> Killers -> CM -> Histories)
     int scores[MAX_MOVES];
     const Bitboard kings_bb = b.kings();
-    const Move prev_mv = (ply > 0) ? w.move_stack[ply - 1] : Move::null_move();
-    const Move prev2_mv = (ply > 1) ? w.move_stack[ply - 2] : Move::null_move();
     const Move cm = (!prev_mv.is_null()) ? w.countermoves[prev_mv.from][prev_mv.to] : Move::null_move();
+    bool tt_tactical = false;
 
     for (int i = 0; i < moves.count; ++i) {
         const Move& m = moves[i];
         if (tte.hit && m.packed() == tte.move_packed) {
             scores[i] = 2000000;
+            tt_tactical = m.is_capture() || m.is_promo();
         } else if (m.is_capture()) {
-            scores[i] = 1000000 + popcount(m.captured) * 10000 + (m.is_promo() ? 5000 : 0);
+            scores[i] = 1000000 + popcount(m.captured) * 10000 +
+                        popcount(m.captured & kings_bb) * 6000 +
+                        (m.is_promo() ? 5000 : 0) + w.cap_hist[us][m.from][m.to];
         } else if (m.is_promo()) {
             scores[i] = 900000;
         } else if (m == w.killers[ply][0]) {
@@ -456,8 +476,8 @@ int Searcher::negamax(Worker& w, Board& b, int depth, int alpha, int beta, int p
         } else {
             PieceType pt = (kings_bb & sq_bb(m.from)) ? KING : MAN;
             int h = w.history[us][m.from][m.to] + w.pt_history[us][pt][m.to];
-            if (!prev_mv.is_null())  h += w.cont_hist[prev_mv.to][m.to];
-            if (!prev2_mv.is_null()) h += w.cont_hist[prev2_mv.to][m.to] / 2;
+            if (!prev_mv.is_null())  h += w.cont_hist[~us][prev_pt][prev_mv.to][pt][m.to];
+            if (!prev2_mv.is_null()) h += w.cont_hist[us][prev2_pt][prev2_mv.to][pt][m.to] / 2;
             scores[i] = h;
         }
     }
@@ -471,6 +491,8 @@ int Searcher::negamax(Worker& w, Board& b, int depth, int alpha, int beta, int p
     Move quiets_tried[MAX_MOVES];
     PieceType quiets_pt[MAX_MOVES];
     int quiets_count = 0;
+    Move caps_tried[MAX_MOVES];
+    int caps_count = 0;
 
     for (int i = 0; i < moves.count; ++i) {
         int best_idx = i;
@@ -541,11 +563,14 @@ int Searcher::negamax(Worker& w, Board& b, int depth, int alpha, int beta, int p
             quiets_tried[quiets_count] = m;
             quiets_pt[quiets_count] = pt;
             ++quiets_count;
+        } else if (m.is_capture() && caps_count < MAX_MOVES) {
+            caps_tried[caps_count++] = m;
         }
 
         const uint64_t nodes_before = is_root ? w.nodes.load(std::memory_order_relaxed) : 0;
 
         w.move_stack[ply] = m;
+        w.pt_stack[ply] = pt;
         w.acc_stack.push_move(ply, b, m);
         b.make_move(m);
         tt_.prefetch(b.hash());
@@ -564,28 +589,37 @@ int Searcher::negamax(Worker& w, Board& b, int depth, int alpha, int beta, int p
                 if (!improving) r1024 += 384;
                 if (opp_worsening) r1024 -= 256;
                 if (cut_node) r1024 += 512;
+                if (tt_tactical) r1024 += 512;
                 int hist_score = w.history[us][m.from][m.to] + w.pt_history[us][pt][m.to] +
-                                 (!prev_mv.is_null() ? w.cont_hist[prev_mv.to][m.to] : 0);
+                                 (!prev_mv.is_null() ? w.cont_hist[~us][prev_pt][prev_mv.to][pt][m.to] : 0);
                 r1024 -= (hist_score * 1024) / 14336;
                 R = std::max(0, r1024 / 1024);
                 R = std::min(R, new_depth - 1);
             }
 
-            // LMR-Depth History Leaf Pruning
+            // LMR-Depth History & Futility Leaf Pruning
             int lmr_d = new_depth - R;
-            if (!is_root && !is_pv && is_quiet && lmr_d <= 2 && moves_searched >= 4 &&
-                best_score > -SCORE_TB_WIN_IN_MAX &&
-                w.history[us][m.from][m.to] < -2000 * lmr_d) {
-                b.unmake_move();
-                continue;
+            if (!is_root && !is_pv && is_quiet && best_score > -SCORE_TB_WIN_IN_MAX) {
+                if (lmr_d <= 2 && moves_searched >= 4 &&
+                    w.history[us][m.from][m.to] < -2000 * lmr_d) {
+                    b.unmake_move();
+                    continue;
+                }
+                if (lmr_d <= 5 && moves_searched >= 3 && eval + 90 * lmr_d + 85 <= alpha) {
+                    b.unmake_move();
+                    continue;
+                }
             }
 
             // Null-window scout search
             score = -negamax(w, b, lmr_d, -alpha - 1, -alpha, ply + 1, true, true);
 
-            // Re-search at full depth if reduced search beat alpha
+            // Re-search at deeper/full/shallower depth if reduced search beat alpha
             if (R > 0 && score > alpha) {
-                score = -negamax(w, b, new_depth, -alpha - 1, -alpha, ply + 1, !cut_node, true);
+                const bool do_deeper    = score > best_score + 45 + 2 * new_depth;
+                const bool do_shallower = score < best_score + new_depth;
+                int re_depth = std::max(0, new_depth + (do_deeper ? 1 : 0) - (do_shallower ? 1 : 0));
+                score = -negamax(w, b, re_depth, -alpha - 1, -alpha, ply + 1, !cut_node, true);
             }
             // Full PV re-search if null-window beat alpha
             if (is_pv && score > alpha && score < beta) {
@@ -619,6 +653,7 @@ int Searcher::negamax(Worker& w, Board& b, int depth, int alpha, int beta, int p
                 }
 
                 if (alpha >= beta) {
+                    int bonus = std::min(2000, depth * depth * 12 + depth * 20);
                     if (is_quiet) {
                         if (w.killers[ply][0] != m) {
                             w.killers[ply][1] = w.killers[ply][0];
@@ -627,21 +662,33 @@ int Searcher::negamax(Worker& w, Board& b, int depth, int alpha, int beta, int p
                         if (!prev_mv.is_null()) {
                             w.countermoves[prev_mv.from][prev_mv.to] = m;
                         }
-                        int bonus = std::min(2000, depth * depth * 12 + depth * 20);
                         update_history(w.history[us][m.from][m.to], bonus);
                         update_history(w.pt_history[us][pt][m.to], bonus);
-                        if (!prev_mv.is_null())  update_history(w.cont_hist[prev_mv.to][m.to], bonus);
-                        if (!prev2_mv.is_null()) update_history(w.cont_hist[prev2_mv.to][m.to], bonus / 2);
+                        if (!prev_mv.is_null())  update_history(w.cont_hist[~us][prev_pt][prev_mv.to][pt][m.to], bonus);
+                        if (!prev2_mv.is_null()) update_history(w.cont_hist[us][prev2_pt][prev2_mv.to][pt][m.to], bonus / 2);
                         for (int q = 0; q < quiets_count - 1; ++q) {
                             update_history(w.history[us][quiets_tried[q].from][quiets_tried[q].to], -bonus);
                             update_history(w.pt_history[us][quiets_pt[q]][quiets_tried[q].to], -bonus);
-                            if (!prev_mv.is_null()) update_history(w.cont_hist[prev_mv.to][quiets_tried[q].to], -bonus);
+                            if (!prev_mv.is_null()) {
+                                update_history(w.cont_hist[~us][prev_pt][prev_mv.to][quiets_pt[q]][quiets_tried[q].to], -bonus);
+                            }
+                            if (!prev2_mv.is_null()) {
+                                update_history(w.cont_hist[us][prev2_pt][prev2_mv.to][quiets_pt[q]][quiets_tried[q].to], -bonus / 2);
+                            }
                         }
-                    } else if (quiets_count > 0) {
-                        int malus = std::min(1200, depth * depth * 8);
-                        for (int q = 0; q < quiets_count; ++q) {
-                            update_history(w.history[us][quiets_tried[q].from][quiets_tried[q].to], -malus);
-                            update_history(w.pt_history[us][quiets_pt[q]][quiets_tried[q].to], -malus);
+                    } else {
+                        if (m.is_capture()) {
+                            update_history(w.cap_hist[us][m.from][m.to], bonus);
+                            for (int c = 0; c < caps_count - 1; ++c) {
+                                update_history(w.cap_hist[us][caps_tried[c].from][caps_tried[c].to], -bonus);
+                            }
+                        }
+                        if (quiets_count > 0) {
+                            int malus = std::min(1200, depth * depth * 8);
+                            for (int q = 0; q < quiets_count; ++q) {
+                                update_history(w.history[us][quiets_tried[q].from][quiets_tried[q].to], -malus);
+                                update_history(w.pt_history[us][quiets_pt[q]][quiets_tried[q].to], -malus);
+                            }
                         }
                     }
                     break;
@@ -654,7 +701,7 @@ int Searcher::negamax(Worker& w, Board& b, int depth, int alpha, int beta, int p
         return alpha;
     }
 
-    // Update 2-Table (Man-Structure + King-Structure) Correction History
+    // Update 3-Table (Man-Structure + King-Structure + PrevMove) Correction History
     if (!has_excluded && !in_capture && (best_move.is_null() || !best_move.is_capture()) &&
         std::abs(best_score) < SCORE_TB_WIN_IN_MAX) {
         bool valid_corr = (best_score > orig_alpha && best_score < beta) ||
@@ -665,6 +712,9 @@ int Searcher::negamax(Worker& w, Board& b, int depth, int alpha, int beta, int p
             int diff = best_score - static_eval;
             update_corr(w.corr_hist[us][b.man_hash() & 4095u], diff, weight);
             update_corr(w.king_corr_hist[us][b.king_hash() & 4095u], diff, weight);
+            if (!prev_mv.is_null()) {
+                update_corr(w.prev_corr_hist[us][prev_mv.from][prev_mv.to], diff, weight);
+            }
         }
     }
 

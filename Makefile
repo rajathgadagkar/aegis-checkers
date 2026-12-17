@@ -16,7 +16,7 @@ endif
 
 LTO_FLAGS :=
 ifeq ($(LTO),1)
-  LTO_FLAGS := -flto
+  LTO_FLAGS := -flto=auto
 endif
 
 CXXFLAGS := -std=c++17 -O3 $(ARCH_FLAGS) $(LTO_FLAGS) -pthread -Wall -Wextra -Wpedantic -Iinclude

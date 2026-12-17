@@ -44,6 +44,7 @@ struct AccDelta {
 struct alignas(64) AccEntry {
     alignas(64) int16_t acc[COLOR_NB][MAX_HIDDEN_SIZE];
     AccDelta delta;
+    int acc_src = 0;
     bool dirty = true;
 };
 

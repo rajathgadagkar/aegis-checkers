@@ -92,13 +92,16 @@ private:
         Move countermoves[32][32]{};
         int16_t history[COLOR_NB][32][32]{};
         int16_t pt_history[COLOR_NB][PIECE_TYPE_NB][32]{};
-        int16_t cont_hist[32][32]{};
+        int16_t cap_hist[COLOR_NB][32][32]{};
+        int16_t cont_hist[COLOR_NB][PIECE_TYPE_NB][32][PIECE_TYPE_NB][32]{};
         int16_t corr_hist[COLOR_NB][4096]{};
         int16_t king_corr_hist[COLOR_NB][4096]{};
+        int16_t prev_corr_hist[COLOR_NB][32][32]{};
         Move pv_table[MAX_PLY][MAX_PLY]{};
         int pv_len[MAX_PLY]{};
         int static_eval_stack[MAX_PLY]{};
         Move move_stack[MAX_PLY]{};
+        PieceType pt_stack[MAX_PLY]{};
         uint64_t root_nodes[32][32]{};
         bool root_tb_fighting = false;
         nnue::AccumulatorStack acc_stack;

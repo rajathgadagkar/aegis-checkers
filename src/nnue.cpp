@@ -11,6 +11,8 @@
 #include <immintrin.h>
 #elif defined(__ARM_NEON) || defined(__aarch64__)
 #include <arm_neon.h>
+#elif defined(__wasm_simd128__)
+#include <wasm_simd128.h>
 #endif
 
 namespace checkers {
@@ -41,6 +43,15 @@ inline void add_feature(int16_t* acc, const int16_t* w, int hid) {
         vst1q_s16(acc + i, vaddq_s16(a0, b0));
         vst1q_s16(acc + i + 8, vaddq_s16(a1, b1));
     }
+#elif defined(__wasm_simd128__)
+    for (int i = 0; i < hid; i += 16) {
+        v128_t a0 = wasm_v128_load(acc + i);
+        v128_t b0 = wasm_v128_load(w + i);
+        v128_t a1 = wasm_v128_load(acc + i + 8);
+        v128_t b1 = wasm_v128_load(w + i + 8);
+        wasm_v128_store(acc + i, wasm_i16x8_add(a0, b0));
+        wasm_v128_store(acc + i + 8, wasm_i16x8_add(a1, b1));
+    }
 #else
     for (int i = 0; i < hid; ++i) {
         acc[i] = static_cast<int16_t>(acc[i] + w[i]);
@@ -66,6 +77,15 @@ inline void sub_feature(int16_t* acc, const int16_t* w, int hid) {
         int16x8_t b1 = vld1q_s16(w + i + 8);
         vst1q_s16(acc + i, vsubq_s16(a0, b0));
         vst1q_s16(acc + i + 8, vsubq_s16(a1, b1));
+    }
+#elif defined(__wasm_simd128__)
+    for (int i = 0; i < hid; i += 16) {
+        v128_t a0 = wasm_v128_load(acc + i);
+        v128_t b0 = wasm_v128_load(w + i);
+        v128_t a1 = wasm_v128_load(acc + i + 8);
+        v128_t b1 = wasm_v128_load(w + i + 8);
+        wasm_v128_store(acc + i, wasm_i16x8_sub(a0, b0));
+        wasm_v128_store(acc + i + 8, wasm_i16x8_sub(a1, b1));
     }
 #else
     for (int i = 0; i < hid; ++i) {
@@ -99,6 +119,17 @@ inline void sub_add_feature(int16_t* dst, const int16_t* src,
         vst1q_s16(dst + i, vaddq_s16(vsubq_s16(s0, r0), a0));
         vst1q_s16(dst + i + 8, vaddq_s16(vsubq_s16(s1, r1), a1));
     }
+#elif defined(__wasm_simd128__)
+    for (int i = 0; i < hid; i += 16) {
+        v128_t s0 = wasm_v128_load(src + i);
+        v128_t r0 = wasm_v128_load(w_rem + i);
+        v128_t a0 = wasm_v128_load(w_add + i);
+        v128_t s1 = wasm_v128_load(src + i + 8);
+        v128_t r1 = wasm_v128_load(w_rem + i + 8);
+        v128_t a1 = wasm_v128_load(w_add + i + 8);
+        wasm_v128_store(dst + i, wasm_i16x8_add(wasm_i16x8_sub(s0, r0), a0));
+        wasm_v128_store(dst + i + 8, wasm_i16x8_add(wasm_i16x8_sub(s1, r1), a1));
+    }
 #else
     for (int i = 0; i < hid; ++i) {
         dst[i] = static_cast<int16_t>(src[i] - w_rem[i] + w_add[i]);
@@ -106,24 +137,87 @@ inline void sub_add_feature(int16_t* dst, const int16_t* src,
 #endif
 }
 
-inline int32_t screlu_dot(const int16_t* acc, const int16_t* w, int hid) {
+// Single-pass 2x-unrolled fused single-capture update: dst[i] = src[i] - w_rem1[i] + w_add[i] - w_rem2[i]
+inline void sub_add_sub_feature(int16_t* dst, const int16_t* src,
+                                const int16_t* w_rem1, const int16_t* w_add,
+                                const int16_t* w_rem2, int hid) {
+#if defined(__AVX2__)
+    for (int i = 0; i < hid; i += 32) {
+        __m256i s0  = _mm256_load_si256(reinterpret_cast<const __m256i*>(src + i));
+        __m256i r0  = _mm256_load_si256(reinterpret_cast<const __m256i*>(w_rem1 + i));
+        __m256i a0  = _mm256_load_si256(reinterpret_cast<const __m256i*>(w_add + i));
+        __m256i c0  = _mm256_load_si256(reinterpret_cast<const __m256i*>(w_rem2 + i));
+        __m256i s1  = _mm256_load_si256(reinterpret_cast<const __m256i*>(src + i + 16));
+        __m256i r1  = _mm256_load_si256(reinterpret_cast<const __m256i*>(w_rem1 + i + 16));
+        __m256i a1  = _mm256_load_si256(reinterpret_cast<const __m256i*>(w_add + i + 16));
+        __m256i c1  = _mm256_load_si256(reinterpret_cast<const __m256i*>(w_rem2 + i + 16));
+        __m256i o0  = _mm256_sub_epi16(_mm256_add_epi16(_mm256_sub_epi16(s0, r0), a0), c0);
+        __m256i o1  = _mm256_sub_epi16(_mm256_add_epi16(_mm256_sub_epi16(s1, r1), a1), c1);
+        _mm256_store_si256(reinterpret_cast<__m256i*>(dst + i), o0);
+        _mm256_store_si256(reinterpret_cast<__m256i*>(dst + i + 16), o1);
+    }
+#elif defined(__ARM_NEON) || defined(__aarch64__)
+    for (int i = 0; i < hid; i += 16) {
+        int16x8_t s0 = vld1q_s16(src + i);
+        int16x8_t r0 = vld1q_s16(w_rem1 + i);
+        int16x8_t a0 = vld1q_s16(w_add + i);
+        int16x8_t c0 = vld1q_s16(w_rem2 + i);
+        int16x8_t s1 = vld1q_s16(src + i + 8);
+        int16x8_t r1 = vld1q_s16(w_rem1 + i + 8);
+        int16x8_t a1 = vld1q_s16(w_add + i + 8);
+        int16x8_t c1 = vld1q_s16(w_rem2 + i + 8);
+        vst1q_s16(dst + i, vsubq_s16(vaddq_s16(vsubq_s16(s0, r0), a0), c0));
+        vst1q_s16(dst + i + 8, vsubq_s16(vaddq_s16(vsubq_s16(s1, r1), a1), c1));
+    }
+#elif defined(__wasm_simd128__)
+    for (int i = 0; i < hid; i += 16) {
+        v128_t s0 = wasm_v128_load(src + i);
+        v128_t r0 = wasm_v128_load(w_rem1 + i);
+        v128_t a0 = wasm_v128_load(w_add + i);
+        v128_t c0 = wasm_v128_load(w_rem2 + i);
+        v128_t s1 = wasm_v128_load(src + i + 8);
+        v128_t r1 = wasm_v128_load(w_rem1 + i + 8);
+        v128_t a1 = wasm_v128_load(w_add + i + 8);
+        v128_t c1 = wasm_v128_load(w_rem2 + i + 8);
+        wasm_v128_store(dst + i, wasm_i16x8_sub(wasm_i16x8_add(wasm_i16x8_sub(s0, r0), a0), c0));
+        wasm_v128_store(dst + i + 8, wasm_i16x8_sub(wasm_i16x8_add(wasm_i16x8_sub(s1, r1), a1), c1));
+    }
+#else
+    for (int i = 0; i < hid; ++i) {
+        dst[i] = static_cast<int16_t>(src[i] - w_rem1[i] + w_add[i] - w_rem2[i]);
+    }
+#endif
+}
+
+// Fused dual-perspective SCReLU dot product with 4-accumulator unroll & single horizontal reduction
+inline int32_t screlu_dot_dual(const int16_t* stm_acc, const int16_t* opp_acc,
+                               const int16_t* ow, int hid) {
+    const int16_t* ow_opp = ow + hid;
 #if defined(__AVX2__)
     const __m256i zero = _mm256_setzero_si256();
     const __m256i qa   = _mm256_set1_epi16(static_cast<int16_t>(QA));
     __m256i sum0 = _mm256_setzero_si256();
     __m256i sum1 = _mm256_setzero_si256();
+    __m256i sum2 = _mm256_setzero_si256();
+    __m256i sum3 = _mm256_setzero_si256();
     for (int i = 0; i < hid; i += 32) {
-        __m256i v0  = _mm256_min_epi16(_mm256_max_epi16(_mm256_load_si256(reinterpret_cast<const __m256i*>(acc + i)), zero), qa);
-        __m256i w0  = _mm256_load_si256(reinterpret_cast<const __m256i*>(w + i));
-        __m256i vw0 = _mm256_mullo_epi16(v0, w0);
-        sum0 = _mm256_add_epi32(sum0, _mm256_madd_epi16(v0, vw0));
+        __m256i v0  = _mm256_min_epi16(_mm256_max_epi16(_mm256_load_si256(reinterpret_cast<const __m256i*>(stm_acc + i)), zero), qa);
+        __m256i w0  = _mm256_load_si256(reinterpret_cast<const __m256i*>(ow + i));
+        sum0 = _mm256_add_epi32(sum0, _mm256_madd_epi16(v0, _mm256_mullo_epi16(v0, w0)));
 
-        __m256i v1  = _mm256_min_epi16(_mm256_max_epi16(_mm256_load_si256(reinterpret_cast<const __m256i*>(acc + i + 16)), zero), qa);
-        __m256i w1  = _mm256_load_si256(reinterpret_cast<const __m256i*>(w + i + 16));
-        __m256i vw1 = _mm256_mullo_epi16(v1, w1);
-        sum1 = _mm256_add_epi32(sum1, _mm256_madd_epi16(v1, vw1));
+        __m256i v1  = _mm256_min_epi16(_mm256_max_epi16(_mm256_load_si256(reinterpret_cast<const __m256i*>(stm_acc + i + 16)), zero), qa);
+        __m256i w1  = _mm256_load_si256(reinterpret_cast<const __m256i*>(ow + i + 16));
+        sum1 = _mm256_add_epi32(sum1, _mm256_madd_epi16(v1, _mm256_mullo_epi16(v1, w1)));
+
+        __m256i v2  = _mm256_min_epi16(_mm256_max_epi16(_mm256_load_si256(reinterpret_cast<const __m256i*>(opp_acc + i)), zero), qa);
+        __m256i w2  = _mm256_load_si256(reinterpret_cast<const __m256i*>(ow_opp + i));
+        sum2 = _mm256_add_epi32(sum2, _mm256_madd_epi16(v2, _mm256_mullo_epi16(v2, w2)));
+
+        __m256i v3  = _mm256_min_epi16(_mm256_max_epi16(_mm256_load_si256(reinterpret_cast<const __m256i*>(opp_acc + i + 16)), zero), qa);
+        __m256i w3  = _mm256_load_si256(reinterpret_cast<const __m256i*>(ow_opp + i + 16));
+        sum3 = _mm256_add_epi32(sum3, _mm256_madd_epi16(v3, _mm256_mullo_epi16(v3, w3)));
     }
-    __m256i sum32 = _mm256_add_epi32(sum0, sum1);
+    __m256i sum32 = _mm256_add_epi32(_mm256_add_epi32(sum0, sum1), _mm256_add_epi32(sum2, sum3));
     __m128i lo = _mm256_castsi256_si128(sum32);
     __m128i hi = _mm256_extracti128_si256(sum32, 1);
     __m128i s  = _mm_add_epi32(lo, hi);
@@ -136,22 +230,52 @@ inline int32_t screlu_dot(const int16_t* acc, const int16_t* w, int hid) {
     int32x4_t sum0 = vdupq_n_s32(0);
     int32x4_t sum1 = vdupq_n_s32(0);
     for (int i = 0; i < hid; i += 8) {
-        int16x8_t v  = vminq_s16(vmaxq_s16(vld1q_s16(acc + i), zero), qa);
-        int16x8_t wt = vld1q_s16(w + i);
-        int16x8_t vw = vmulq_s16(v, wt);
-        sum0 = vmlal_s16(sum0, vget_low_s16(v), vget_low_s16(vw));
-        sum1 = vmlal_s16(sum1, vget_high_s16(v), vget_high_s16(vw));
+        int16x8_t v0  = vminq_s16(vmaxq_s16(vld1q_s16(stm_acc + i), zero), qa);
+        int16x8_t wt0 = vld1q_s16(ow + i);
+        int16x8_t vw0 = vmulq_s16(v0, wt0);
+        sum0 = vmlal_s16(sum0, vget_low_s16(v0), vget_low_s16(vw0));
+        sum1 = vmlal_s16(sum1, vget_high_s16(v0), vget_high_s16(vw0));
+
+        int16x8_t v1  = vminq_s16(vmaxq_s16(vld1q_s16(opp_acc + i), zero), qa);
+        int16x8_t wt1 = vld1q_s16(ow_opp + i);
+        int16x8_t vw1 = vmulq_s16(v1, wt1);
+        sum0 = vmlal_s16(sum0, vget_low_s16(v1), vget_low_s16(vw1));
+        sum1 = vmlal_s16(sum1, vget_high_s16(v1), vget_high_s16(vw1));
     }
     int32x4_t tot = vaddq_s32(sum0, sum1);
     return vgetq_lane_s32(tot, 0) + vgetq_lane_s32(tot, 1) +
            vgetq_lane_s32(tot, 2) + vgetq_lane_s32(tot, 3);
+#elif defined(__wasm_simd128__)
+    const v128_t zero = wasm_i16x8_splat(0);
+    const v128_t qa   = wasm_i16x8_splat(static_cast<int16_t>(QA));
+    v128_t sum0 = wasm_i32x4_splat(0);
+    v128_t sum1 = wasm_i32x4_splat(0);
+    for (int i = 0; i < hid; i += 8) {
+        v128_t v0  = wasm_i16x8_min(wasm_i16x8_max(wasm_v128_load(stm_acc + i), zero), qa);
+        v128_t w0  = wasm_v128_load(ow + i);
+        v128_t vw0 = wasm_i16x8_mul(v0, w0);
+        sum0 = wasm_i32x4_add(sum0, wasm_i32x4_dot_i16x8(v0, vw0));
+
+        v128_t v1  = wasm_i16x8_min(wasm_i16x8_max(wasm_v128_load(opp_acc + i), zero), qa);
+        v128_t w1  = wasm_v128_load(ow_opp + i);
+        v128_t vw1 = wasm_i16x8_mul(v1, w1);
+        sum1 = wasm_i32x4_add(sum1, wasm_i32x4_dot_i16x8(v1, vw1));
+    }
+    v128_t tot = wasm_i32x4_add(sum0, sum1);
+    return wasm_i32x4_extract_lane(tot, 0) + wasm_i32x4_extract_lane(tot, 1) +
+           wasm_i32x4_extract_lane(tot, 2) + wasm_i32x4_extract_lane(tot, 3);
 #else
     int32_t sum = 0;
     for (int i = 0; i < hid; ++i) {
-        int32_t v = acc[i];
-        if (v < 0) v = 0;
-        else if (v > QA) v = QA;
-        sum += v * v * static_cast<int32_t>(w[i]);
+        int32_t v0 = stm_acc[i];
+        if (v0 < 0) v0 = 0;
+        else if (v0 > QA) v0 = QA;
+        sum += v0 * v0 * static_cast<int32_t>(ow[i]);
+
+        int32_t v1 = opp_acc[i];
+        if (v1 < 0) v1 = 0;
+        else if (v1 > QA) v1 = QA;
+        sum += v1 * v1 * static_cast<int32_t>(ow_opp[i]);
     }
     return sum;
 #endif
@@ -166,7 +290,7 @@ inline int eval_from_accs(const int16_t* acc_b, const int16_t* acc_w,
     const int16_t* stm_acc = (side == BLACK) ? acc_b : acc_w;
     const int16_t* opp_acc = (side == BLACK) ? acc_w : acc_b;
 
-    int32_t sum = screlu_dot(stm_acc, ow, hid) + screlu_dot(opp_acc, ow + hid, hid);
+    int32_t sum = screlu_dot_dual(stm_acc, opp_acc, ow, hid);
     int32_t out = (sum / QA + static_cast<int32_t>(g_net->out_bias[bucket])) * SCALE / (QA * QB);
 
     if (out > SCORE_TB_WIN_IN_MAX - 100) out = SCORE_TB_WIN_IN_MAX - 100;
@@ -209,18 +333,41 @@ void refresh_full(const Board& b, int16_t* acc_b, int16_t* acc_w) {
 void apply_delta(const AccEntry& parent, AccEntry& child) {
     const int hid = g_net->hidden_size;
     const AccDelta& d = child.delta;
-    if (d.is_null) {
-        std::memcpy(child.acc[BLACK], parent.acc[BLACK], static_cast<size_t>(hid) * sizeof(int16_t));
-        std::memcpy(child.acc[WHITE], parent.acc[WHITE], static_cast<size_t>(hid) * sizeof(int16_t));
-        child.dirty = false;
-        return;
-    }
 
     const PieceType pt_from = d.was_king ? KING : MAN;
     const PieceType pt_to   = d.becomes_king ? KING : MAN;
     const Color opp = ~d.mover;
 
-    // Fused single-pass sub+add for both perspectives
+    Bitboard cm = d.cap_men;
+    Bitboard ck = d.cap_kings;
+
+    // Fast single-pass fused path for single-piece captures (most common capture in checkers)
+    if (cm && !ck && (cm & (cm - 1u)) == 0) {
+        Square cap_sq = lsb(cm);
+        sub_add_sub_feature(child.acc[BLACK], parent.acc[BLACK],
+                            g_net->ft_weights[feature_index(BLACK, d.mover, pt_from, d.from)],
+                            g_net->ft_weights[feature_index(BLACK, d.mover, pt_to, d.to)],
+                            g_net->ft_weights[feature_index(BLACK, opp, MAN, cap_sq)], hid);
+        sub_add_sub_feature(child.acc[WHITE], parent.acc[WHITE],
+                            g_net->ft_weights[feature_index(WHITE, d.mover, pt_from, d.from)],
+                            g_net->ft_weights[feature_index(WHITE, d.mover, pt_to, d.to)],
+                            g_net->ft_weights[feature_index(WHITE, opp, MAN, cap_sq)], hid);
+        return;
+    }
+    if (ck && !cm && (ck & (ck - 1u)) == 0) {
+        Square cap_sq = lsb(ck);
+        sub_add_sub_feature(child.acc[BLACK], parent.acc[BLACK],
+                            g_net->ft_weights[feature_index(BLACK, d.mover, pt_from, d.from)],
+                            g_net->ft_weights[feature_index(BLACK, d.mover, pt_to, d.to)],
+                            g_net->ft_weights[feature_index(BLACK, opp, KING, cap_sq)], hid);
+        sub_add_sub_feature(child.acc[WHITE], parent.acc[WHITE],
+                            g_net->ft_weights[feature_index(WHITE, d.mover, pt_from, d.from)],
+                            g_net->ft_weights[feature_index(WHITE, d.mover, pt_to, d.to)],
+                            g_net->ft_weights[feature_index(WHITE, opp, KING, cap_sq)], hid);
+        return;
+    }
+
+    // Fused single-pass sub+add for quiet moves & multi-captures
     sub_add_feature(child.acc[BLACK], parent.acc[BLACK],
                     g_net->ft_weights[feature_index(BLACK, d.mover, pt_from, d.from)],
                     g_net->ft_weights[feature_index(BLACK, d.mover, pt_to, d.to)], hid);
@@ -228,19 +375,16 @@ void apply_delta(const AccEntry& parent, AccEntry& child) {
                     g_net->ft_weights[feature_index(WHITE, d.mover, pt_from, d.from)],
                     g_net->ft_weights[feature_index(WHITE, d.mover, pt_to, d.to)], hid);
 
-    Bitboard cm = d.cap_men;
     while (cm) {
         Square s = pop_lsb(cm);
         sub_feature(child.acc[BLACK], g_net->ft_weights[feature_index(BLACK, opp, MAN, s)], hid);
         sub_feature(child.acc[WHITE], g_net->ft_weights[feature_index(WHITE, opp, MAN, s)], hid);
     }
-    Bitboard ck = d.cap_kings;
     while (ck) {
         Square s = pop_lsb(ck);
         sub_feature(child.acc[BLACK], g_net->ft_weights[feature_index(BLACK, opp, KING, s)], hid);
         sub_feature(child.acc[WHITE], g_net->ft_weights[feature_index(WHITE, opp, KING, s)], hid);
     }
-    child.dirty = false;
 }
 
 } // namespace
@@ -248,10 +392,12 @@ void apply_delta(const AccEntry& parent, AccEntry& child) {
 void AccumulatorStack::reset_root(const Board& b) {
     if (!g_net) {
         entries[0].dirty = true;
+        entries[0].acc_src = 0;
         return;
     }
     refresh_full(b, entries[0].acc[BLACK], entries[0].acc[WHITE]);
     entries[0].dirty = false;
+    entries[0].acc_src = 0;
 }
 
 int AccumulatorStack::evaluate(int ply, const Board& b) {
@@ -260,21 +406,37 @@ int AccumulatorStack::evaluate(int ply, const Board& b) {
         return nnue::evaluate(b);
     }
 
-    if (entries[ply].dirty) {
-        // Walk back to nearest clean ancestor
-        int clean = ply - 1;
+    // Zero-copy bypass for trailing null-move plies
+    int p = ply;
+    while (p > 0 && entries[p].dirty && entries[p].delta.is_null) {
+        --p;
+    }
+
+    if (entries[p].dirty) {
+        int clean = p - 1;
         while (clean >= 0 && entries[clean].dirty) --clean;
         if (clean < 0) {
-            refresh_full(b, entries[ply].acc[BLACK], entries[ply].acc[WHITE]);
-            entries[ply].dirty = false;
+            refresh_full(b, entries[p].acc[BLACK], entries[p].acc[WHITE]);
+            entries[p].acc_src = p;
+            entries[p].dirty = false;
         } else {
-            for (int p = clean; p < ply; ++p) {
-                apply_delta(entries[p], entries[p + 1]);
+            int src_idx = entries[clean].acc_src;
+            for (int k = clean; k < p; ++k) {
+                if (entries[k + 1].delta.is_null) {
+                    entries[k + 1].acc_src = src_idx;
+                    entries[k + 1].dirty = false;
+                } else {
+                    apply_delta(entries[src_idx], entries[k + 1]);
+                    entries[k + 1].acc_src = k + 1;
+                    entries[k + 1].dirty = false;
+                    src_idx = k + 1;
+                }
             }
         }
     }
 
-    return eval_from_accs(entries[ply].acc[BLACK], entries[ply].acc[WHITE],
+    const AccEntry& e = entries[entries[p].acc_src];
+    return eval_from_accs(e.acc[BLACK], e.acc[WHITE],
                           b.side_to_move(), b.piece_count());
 }
 
