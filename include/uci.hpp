@@ -24,6 +24,8 @@ public:
 private:
     void handle_command(const std::string& line);
     void handle_position(const std::string& args);
+    int last_position_applied_ = 0;
+    int last_position_expected_ = 0;
     void handle_go(const std::string& args);
     void handle_setoption(const std::string& args);
     void handle_solve(const std::string& args);
