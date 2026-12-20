@@ -201,7 +201,7 @@ python3 scripts/strength_lab.py ./build-strength-lab/aegis-checkers ./build-stre
   --opening-suite book --validate-openings-only
 ```
 
-The book source currently contains 60 `add_line` definitions and yields 246 distinct complete even-ply prefixes before legality validation. The validation-only command checks all of them against the current candidate referee and reports every invalid prefix in one run. CI runs this full integration check on Ubuntu, macOS, and Windows.
+The book source currently contains 60 `add_line` definitions and yields 236 distinct complete even-ply prefixes before legality validation. The validation-only command checks all of them against the current candidate referee and reports every invalid prefix in one run. CI runs this full integration check on Ubuntu, macOS, and Windows.
 
 Each opening is played twice with colours reversed. The runner records every game, checks every replayed move through the referee, handles no-legal-move losses, threefold repetition and the 80-quiet-ply draw rule, and writes JSONL game records plus a JSON summary. Engine response timeouts are treated as forfeits. Use `--nodes 50000` instead of `--movetime-ms 100` for node-limited experiments.
 
