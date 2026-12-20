@@ -198,9 +198,12 @@ int Searcher::qsearch(Worker& w, Board& b, int alpha, int beta, int ply) {
         }
     }
 
-    // In checkers, captures are mandatory!
-    // Only stand pat when NO capture is available.
+    // Captures are mandatory in checkers. Stand pat is permitted only
+    // when no capture exists AND the side to move can make a quiet move.
     if (!has_captures(b)) {
+        // A player with no legal moves loses, including at the qsearch horizon.
+        if (!has_quiet_moves(b)) return -SCORE_WIN + ply;
+
         int raw_eval = (tte.hit && tte.static_eval != SCORE_NONE) ? tte.static_eval : eval_pos(w, b, ply);
         const Color us = b.side_to_move();
         const Move prev_mv = (ply > 0) ? w.move_stack[ply - 1] : Move::null_move();
