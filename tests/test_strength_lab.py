@@ -116,8 +116,15 @@ class StrengthLabTests(unittest.TestCase):
         self.assertEqual(count, 2)
 
         rejecting_referee = FakeEngine("A", invalid_at=2)
-        with self.assertRaisesRegex(lab.StrengthLabError, "Illegal book/curated opening"):
-            lab.validate_opening_suite(rejecting_referee, [["11-15", "22-18"]])
+        with self.assertRaisesRegex(
+            lab.StrengthLabError, "Opening preflight found 2 invalid prefix"
+        ) as caught:
+            lab.validate_opening_suite(
+                rejecting_referee,
+                [["11-15", "22-18"], ["9-14", "24-19"]],
+            )
+        self.assertIn("opening=['11-15', '22-18']", str(caught.exception))
+        self.assertIn("opening=['9-14', '24-19']", str(caught.exception))
 
     def test_fen_parser_ignores_quiet_counter_for_repetition_key(self):
         first = lab.parse_fen("B:W21,22,K23:B1,2,3:H12")
