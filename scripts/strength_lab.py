@@ -571,7 +571,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--pairs", type=int, default=14, help="paired opening match sets; each plays both colours")
     parser.add_argument(
         "--opening-suite", choices=sorted(OPENING_SUITES), default="baseline",
-        help="baseline (14) or extended (33) distinct two-ply openings",
+        help="baseline (14) or extended (32) distinct two-ply openings",
     )
     parser.add_argument("--seed", type=int, default=20261220, help="opening-order seed")
     search = parser.add_mutually_exclusive_group()
