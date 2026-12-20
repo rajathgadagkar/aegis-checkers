@@ -139,18 +139,46 @@ def expected_side(move_count: int) -> str:
     return "B" if move_count % 2 == 0 else "W"
 
 
+def extract_book_openings(book_path: Path) -> list[list[str]]:
+    """Extract every distinct complete even-ply prefix from src/book.cpp."""
+    try:
+        source = book_path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise StrengthLabError(f"cannot read opening book {book_path}: {exc}") from exc
+
+    line_re = re.compile(
+        r'add_line\(\s*"[^"]*"\s*,\s*"([^"]+)"\s*,\s*\d+\s*\);'
+    )
+    prefixes: dict[tuple[str, ...], list[str]] = {}
+    for match in line_re.finditer(source):
+        moves = match.group(1).split()
+        for end in range(2, len(moves) + 1, 2):
+            prefix = tuple(moves[:end])
+            if all(is_valid_pdn_move(move) for move in prefix):
+                prefixes.setdefault(prefix, list(prefix))
+    return [prefixes[key] for key in sorted(prefixes)]
+
+
 def scheduled_openings(
     pairs: int, seed: int, suite: str = "baseline",
+    book_path: Optional[Path] = None,
 ) -> list[list[str]]:
     """Return a balanced, reproducible schedule from a named opening suite."""
     if pairs < 1:
         raise ValueError("pairs must be positive")
-    try:
-        source = OPENING_SUITES[suite]
-    except KeyError as exc:
-        raise ValueError(
-            f"unknown opening suite {suite!r}; choose from {', '.join(OPENING_SUITES)}"
-        ) from exc
+    if suite == "book":
+        if book_path is None:
+            raise ValueError("book_path is required for the book opening suite")
+        source = extract_book_openings(book_path)
+    else:
+        try:
+            source = OPENING_SUITES[suite]
+        except KeyError as exc:
+            raise ValueError(
+                f"unknown opening suite {suite!r}; choose from {', '.join([*OPENING_SUITES, 'book'])}"
+            ) from exc
+    if not source:
+        raise ValueError(f"opening suite {suite!r} contains no opening positions")
     rng = random.Random(seed)
     schedule: list[list[str]] = []
     while len(schedule) < pairs:
@@ -158,7 +186,6 @@ def scheduled_openings(
         rng.shuffle(pool)
         schedule.extend(pool[:pairs - len(schedule)])
     return schedule
-
 
 def score_to_elo(score: float) -> float:
     if score <= 0.0:
@@ -385,6 +412,26 @@ class EngineProcess:
         self.send("fen")
         line = self._read_until(lambda item: item.startswith("fen "), self.timeout, "fen response")
         return parse_fen(line[4:])
+
+
+    def validate_position(self, moves: Sequence[str]) -> tuple[int, int]:
+        command = "position startpos"
+        if moves:
+            command += " moves " + " ".join(moves)
+        self.send(command)
+        self.send("validate")
+        line = self._read_until(
+            lambda item: item.startswith("validation "),
+            self.timeout,
+            "validation response",
+        )
+        tokens = line.split()
+        if len(tokens) != 3:
+            raise EngineProtocolError(f"{self.label} malformed validation response: {line!r}")
+        try:
+            return int(tokens[1]), int(tokens[2])
+        except ValueError as exc:
+            raise EngineProtocolError(f"{self.label} malformed validation counters: {line!r}") from exc
 
     def bestmove(self, moves: Sequence[str], movetime_ms: Optional[int], nodes: Optional[int]) -> str:
         command = "position startpos"
