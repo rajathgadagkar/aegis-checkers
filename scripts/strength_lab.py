@@ -79,6 +79,7 @@ class Summary:
     losses: int
     games: int
     pairs: int
+    opening_groups: int
     score: float
     elo: float
     score_ci95: Optional[list[float]]
@@ -119,12 +120,21 @@ def expected_side(move_count: int) -> str:
 
 
 def scheduled_openings(pairs: int, seed: int) -> list[list[str]]:
+    """Return a reproducible, balanced schedule over the built-in opening suite.
+
+    Repetitions are shuffled in independent rounds so no fixed opening receives
+    every remainder match when pairs is not divisible by the suite size.
+    Statistical intervals aggregate repeated matches by opening identity.
+    """
     if pairs < 1:
         raise ValueError("pairs must be positive")
     rng = random.Random(seed)
-    pool = [opening[:] for opening in OPENINGS]
-    rng.shuffle(pool)
-    return [pool[index % len(pool)][:] for index in range(pairs)]
+    schedule: list[list[str]] = []
+    while len(schedule) < pairs:
+        pool = [opening[:] for opening in OPENINGS]
+        rng.shuffle(pool)
+        schedule.extend(pool[:pairs - len(schedule)])
+    return schedule
 
 
 def score_to_elo(score: float) -> float:
@@ -180,24 +190,42 @@ def summarize(results: Sequence[GameResult]) -> Summary:
     score = (wins + 0.5 * draws) / games if games else 0.5
     elo = score_to_elo(score) if games else 0.0
 
-    by_pair: dict[int, list[float]] = {}
+    # First form each paired-colour match score. Then aggregate repeated
+    # matches sharing the same opening into one independent statistical unit.
+    by_pair: dict[int, list[GameResult]] = {}
     for result in results:
-        by_pair.setdefault(result.pair, []).append(result.result)
-    pair_scores = [sum(values) / len(values) for _, values in sorted(by_pair.items()) if values]
-    mean_pair_score = sum(pair_scores) / len(pair_scores) if pair_scores else 0.5
-    sd = _sample_sd(pair_scores)
+        by_pair.setdefault(result.pair, []).append(result)
+
+    by_opening: dict[tuple[str, ...], list[float]] = {}
+    for pair_id, pair_results in sorted(by_pair.items()):
+        opening_keys = {tuple(item.opening) for item in pair_results}
+        if len(opening_keys) != 1:
+            raise ValueError(f"paired match {pair_id} contains inconsistent opening lines")
+        opening_key = next(iter(opening_keys))
+        pair_score = sum(item.result for item in pair_results) / len(pair_results)
+        by_opening.setdefault(opening_key, []).append(pair_score)
+
+    opening_scores = [
+        sum(values) / len(values)
+        for _, values in sorted(by_opening.items())
+        if values
+    ]
+    mean_opening_score = (
+        sum(opening_scores) / len(opening_scores) if opening_scores else 0.5
+    )
+    sd = _sample_sd(opening_scores)
 
     score_ci: Optional[list[float]] = None
     elo_ci: Optional[list[float]] = None
     paired_los: Optional[float] = None
-    if pair_scores and sd is not None:
+    if opening_scores and sd is not None:
         if sd == 0.0:
-            low, high = _wilson_interval(mean_pair_score, len(pair_scores))
+            low, high = _wilson_interval(mean_opening_score, len(opening_scores))
         else:
-            critical = _t_critical_95(len(pair_scores) - 1)
-            margin = critical * sd / math.sqrt(len(pair_scores))
-            low = max(0.0, mean_pair_score - margin)
-            high = min(1.0, mean_pair_score + margin)
+            critical = _t_critical_95(len(opening_scores) - 1)
+            margin = critical * sd / math.sqrt(len(opening_scores))
+            low = max(0.0, mean_opening_score - margin)
+            high = min(1.0, mean_opening_score + margin)
         score_ci = [low, high]
         epsilon = 1e-9
         elo_ci = [
@@ -205,14 +233,20 @@ def summarize(results: Sequence[GameResult]) -> Summary:
             score_to_elo(min(1.0 - epsilon, max(epsilon, high))),
         ]
         if sd == 0.0:
-            paired_los = 1.0 if mean_pair_score > 0.5 else 0.0 if mean_pair_score < 0.5 else 0.5
+            paired_los = (
+                1.0 if mean_opening_score > 0.5
+                else 0.0 if mean_opening_score < 0.5
+                else 0.5
+            )
         else:
-            z_score = (mean_pair_score - 0.5) * math.sqrt(len(pair_scores)) / sd
+            z_score = (
+                (mean_opening_score - 0.5) * math.sqrt(len(opening_scores)) / sd
+            )
             paired_los = _normal_cdf(z_score)
 
     return Summary(
-        int(wins), int(draws), int(losses), games, len(pair_scores),
-        score, elo, score_ci, elo_ci, paired_los,
+        int(wins), int(draws), int(losses), games, len(by_pair),
+        len(opening_scores), score, elo, score_ci, elo_ci, paired_los,
     )
 
 
@@ -531,7 +565,10 @@ def build_parser() -> argparse.ArgumentParser:
 
 def _print_summary(summary: Summary) -> None:
     print("\nAegis Strength Lab — Candidate A vs Incumbent B")
-    print(f"Games: {summary.games} in {summary.pairs} paired openings")
+    print(
+        f"Games: {summary.games} in {summary.pairs} paired match sets "
+        f"across {summary.opening_groups} distinct openings"
+    )
     print(f"Score: +{summary.wins} ={summary.draws} -{summary.losses} ({summary.score * 100:.2f}%)")
     elo_text = f"{summary.elo:+.1f}" if math.isfinite(summary.elo) else ("+inf" if summary.elo > 0 else "-inf")
     print(f"Estimated Elo difference: {elo_text}")
@@ -541,7 +578,7 @@ def _print_summary(summary: Summary) -> None:
         assert summary.paired_los is not None
         print(f"Paired likelihood of superiority (approx.): {summary.paired_los * 100:.1f}%")
     else:
-        print("Paired confidence interval: unavailable (need at least two opening pairs)")
+        print("Opening-level confidence interval: unavailable (need at least two distinct openings)")
     print("Results: JSONL game log + JSON summary")
 
 
