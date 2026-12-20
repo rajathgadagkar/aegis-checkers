@@ -240,7 +240,8 @@ int main(int argc, char** argv) {
     std::vector<float> swa_out_w(BKT * 2 * HID, 0.0f), swa_out_b(BKT, 0.0f);
     int swa_count = 0;
 
-    std::mt19937 rng(static_cast<std::mt19937::result_type>(\n        training_rng::game_seed(seed, UINT64_MAX)));
+    std::mt19937 rng(static_cast<std::mt19937::result_type>(
+        training_rng::game_seed(seed, UINT64_MAX)));
     std::normal_distribution<float> dist_ft(0.0f, 0.06f);
     std::normal_distribution<float> dist_out(0.0f, 0.04f);
     for (auto& x : ft_w) x = dist_ft(rng);
