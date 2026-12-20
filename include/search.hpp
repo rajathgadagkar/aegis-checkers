@@ -74,6 +74,9 @@ public:
     void set_move_overhead(int ms);
     void set_info_callback(InfoCallback cb);
     void clear_tt();
+    // Reset TT and all learned worker heuristics between independent training games.
+    // Call only while no search is active.
+    void reset_for_new_game();
     void stop();
 
     SearchResult search(Board& root, const SearchLimits& limits);
