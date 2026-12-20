@@ -158,6 +158,24 @@ int main() {
               "qsearch does not score a mobile quiet position as terminal");
     }
 
+    // 7b. Undo history grows beyond its initial reserve.
+    {
+        Board b;
+        const std::string start_fen = b.to_fen();
+        const uint64_t start_hash = b.hash();
+        const Color start_side = b.side_to_move();
+        constexpr int plies = Board::MAX_HISTORY + 1;
+
+        for (int i = 0; i < plies; ++i) b.make_null_move();
+        CHECK(b.game_ply() == plies, "undo history grows beyond its initial reserve");
+        for (int i = 0; i < plies; ++i) b.unmake_null_move();
+
+        CHECK(b.game_ply() == 0, "all extended-history undo frames are popped");
+        CHECK(b.to_fen() == start_fen, "extended-history unmake restores the complete board");
+        CHECK(b.hash() == start_hash && b.side_to_move() == start_side,
+              "extended-history unmake restores hash and side to move");
+    }
+
     // 8. Exact Retrograde Tablebase verification
     {
         CHECK(tb::max_pieces() >= 3, "at least 3-piece TB loaded");
