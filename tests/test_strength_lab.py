@@ -198,6 +198,9 @@ class StrengthLabTests(unittest.TestCase):
                 self.assertEqual(engine.bestmove([], 10, None), "11-15")
             finally:
                 engine.close()
+                engine.close()  # Shutdown must be idempotent.
+            self.assertTrue(engine.proc.stdin.closed)
+            self.assertTrue(engine.proc.stdout.closed)
 
 
 if __name__ == "__main__":
