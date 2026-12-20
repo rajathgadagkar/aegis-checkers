@@ -191,7 +191,7 @@ python3 scripts/strength_lab.py ./build-strength-lab/aegis-checkers ./build-stre
   --summary results/v2.5-vs-v2.4-summary.json
 ```
 
-The first engine (candidate A) is also the referee and must implement the custom UCI `fen` command. The second engine may be an older UCI-compatible release without that command; its moves are replayed and validated by A. The log records each engine's UCI name/author, command, working directory and options. Use `--nodes 50000` instead of `--movetime-ms 100` for node-limited experiments. Each opening is played twice with colours reversed. The runner records every game, checks replayed positions through the referee's machine-readable UCI `fen` command, handles no-legal-move losses, threefold repetition and the 80-quiet-ply draw rule, and writes JSONL game records plus a JSON summary. Engine response timeouts are treated as forfeits.
+The first engine (candidate A) is also the referee and must implement the custom UCI `fen` command. The second engine may be an older UCI-compatible release without that command; its moves are replayed and validated by A. The log records each engine's UCI name/author, startup diagnostics (including loaded NNUE and tablebase information), command, working directory and options, along with optional human-readable revision labels. Use `--nodes 50000` instead of `--movetime-ms 100` for node-limited experiments. Each opening is played twice with colours reversed. The runner records every game, checks replayed positions through the referee's machine-readable UCI `fen` command, handles no-legal-move losses, threefold repetition and the 80-quiet-ply draw rule, and writes JSONL game records plus a JSON summary. Engine response timeouts are treated as forfeits.
 
 ### Run and verify on macOS
 
@@ -226,6 +226,7 @@ cmake -S ../aegis-checkers-v2.4.0 -B ../aegis-checkers-v2.4.0/build-strength-lab
 cmake --build ../aegis-checkers-v2.4.0/build-strength-lab --parallel
 python3 scripts/strength_lab.py ./build-strength-lab/aegis-checkers ./build-strength-lab/aegis-checkers \
   --cwd-a "$PWD" --cwd-b "$PWD/../aegis-checkers-v2.4.0" \
+  --label-a "main-$(git rev-parse --short HEAD)" --label-b "v2.4.0" \
   --pairs 30 --movetime-ms 100 --seed 20261220 \
   --output results/main-vs-v2.4.0.jsonl \
   --summary results/main-vs-v2.4.0-summary.json
