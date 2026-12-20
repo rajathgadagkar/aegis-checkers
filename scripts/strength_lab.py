@@ -1,0 +1,524 @@
+#!/usr/bin/env python3
+"""Reproducible paired-colour gauntlet runner for AegisCheckers-compatible UCI engines."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import queue
+import random
+import re
+import shlex
+import subprocess
+import sys
+import threading
+import time
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Any, Optional, Sequence
+
+
+OPENINGS: list[list[str]] = [
+    ["11-15", "23-19"], ["11-15", "22-18"], ["11-15", "23-18"],
+    ["11-15", "21-17"], ["11-15", "24-19"], ["11-15", "24-20"],
+    ["9-14", "22-18"], ["9-14", "22-17"], ["10-14", "22-18"],
+    ["10-15", "22-18"], ["11-16", "24-20"], ["12-16", "24-20"],
+    ["9-13", "22-18"], ["10-14", "24-19"],
+]
+MOVE_RE = re.compile(r"^(?:\d{1,2}-\d{1,2}|\d{1,2}(?:x\d{1,2})+)$")
+FEN_SIDE_RE = re.compile(r"^([BW]):")
+QUIET_RE = re.compile(r"(?:^|:)H(\d+)(?:$|:)")
+
+
+class StrengthLabError(RuntimeError):
+    pass
+
+
+class EngineTimeout(StrengthLabError):
+    pass
+
+
+class EngineExited(StrengthLabError):
+    pass
+
+
+class EngineProtocolError(StrengthLabError):
+    pass
+
+
+@dataclass(frozen=True)
+class FenState:
+    raw: str
+    side: str
+    quiet_plies: int
+    repetition_key: str
+
+
+@dataclass
+class GameResult:
+    pair: int
+    game: int
+    opening: list[str]
+    a_color: str
+    result: float
+    outcome: str
+    plies: int
+    final_fen: str
+    termination: str
+    moves: list[str]
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass
+class Summary:
+    wins: int
+    draws: int
+    losses: int
+    games: int
+    pairs: int
+    score: float
+    elo: float
+    score_ci95: Optional[list[float]]
+    elo_ci95: Optional[list[float]]
+    paired_los: Optional[float]
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+def parse_fen(fen: str) -> FenState:
+    value = fen.strip()
+    match = FEN_SIDE_RE.match(value)
+    if not match:
+        raise EngineProtocolError(f"Malformed engine FEN: {fen!r}")
+    quiet_match = QUIET_RE.search(value)
+    quiet_plies = int(quiet_match.group(1)) if quiet_match else 0
+    repetition_key = ":".join(part for part in value.split(":") if not part.startswith("H"))
+    return FenState(value, match.group(1), quiet_plies, repetition_key)
+
+
+def expected_side(move_count: int) -> str:
+    return "B" if move_count % 2 == 0 else "W"
+
+
+def scheduled_openings(pairs: int, seed: int) -> list[list[str]]:
+    if pairs < 1:
+        raise ValueError("pairs must be positive")
+    rng = random.Random(seed)
+    pool = [opening[:] for opening in OPENINGS]
+    rng.shuffle(pool)
+    return [pool[index % len(pool)][:] for index in range(pairs)]
+
+
+def score_to_elo(score: float) -> float:
+    if score <= 0.0:
+        return float("-inf")
+    if score >= 1.0:
+        return float("inf")
+    return 400.0 * math.log10(score / (1.0 - score))
+
+
+def _sample_sd(values: Sequence[float]) -> Optional[float]:
+    if len(values) < 2:
+        return None
+    mean = sum(values) / len(values)
+    return math.sqrt(sum((value - mean) ** 2 for value in values) / (len(values) - 1))
+
+
+def _normal_cdf(value: float) -> float:
+    return 0.5 * (1.0 + math.erf(value / math.sqrt(2.0)))
+
+
+def summarize(results: Sequence[GameResult]) -> Summary:
+    wins = sum(result.result == 1.0 for result in results)
+    draws = sum(result.result == 0.5 for result in results)
+    losses = sum(result.result == 0.0 for result in results)
+    games = len(results)
+    score = (wins + 0.5 * draws) / games if games else 0.5
+    elo = score_to_elo(score) if games else 0.0
+
+    by_pair: dict[int, list[float]] = {}
+    for result in results:
+        by_pair.setdefault(result.pair, []).append(result.result)
+    pair_scores = [sum(values) / len(values) for _, values in sorted(by_pair.items()) if values]
+    mean_pair_score = sum(pair_scores) / len(pair_scores) if pair_scores else 0.5
+    sd = _sample_sd(pair_scores)
+
+    score_ci: Optional[list[float]] = None
+    elo_ci: Optional[list[float]] = None
+    paired_los: Optional[float] = None
+    if pair_scores and sd is not None:
+        margin = 1.96 * sd / math.sqrt(len(pair_scores))
+        low = max(0.0, mean_pair_score - margin)
+        high = min(1.0, mean_pair_score + margin)
+        score_ci = [low, high]
+        epsilon = 1e-9
+        elo_ci = [
+            score_to_elo(min(1.0 - epsilon, max(epsilon, low))),
+            score_to_elo(min(1.0 - epsilon, max(epsilon, high))),
+        ]
+        if sd == 0.0:
+            paired_los = 1.0 if mean_pair_score > 0.5 else 0.0 if mean_pair_score < 0.5 else 0.5
+        else:
+            z_score = (mean_pair_score - 0.5) * math.sqrt(len(pair_scores)) / sd
+            paired_los = _normal_cdf(z_score)
+
+    return Summary(
+        int(wins), int(draws), int(losses), games, len(pair_scores),
+        score, elo, score_ci, elo_ci, paired_los,
+    )
+
+
+class EngineProcess:
+    """Line-oriented UCI wrapper with bounded waits and EOF detection."""
+
+    def __init__(self, command: Sequence[str], options: Sequence[str], timeout: float, label: str):
+        if not command:
+            raise ValueError(f"{label} engine command is empty")
+        self.command = list(command)
+        self.timeout = timeout
+        self.label = label
+        self._lines: queue.Queue[Optional[str]] = queue.Queue()
+        self._write_lock = threading.Lock()
+        try:
+            self.proc = subprocess.Popen(
+                self.command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL, text=True, bufsize=1,
+            )
+        except OSError as exc:
+            raise StrengthLabError(f"Cannot start {label} engine: {exc}") from exc
+        assert self.proc.stdout is not None
+        self._reader = threading.Thread(target=self._read_stdout, daemon=True)
+        self._reader.start()
+        try:
+            self.send("uci")
+            self._read_until(lambda line: line == "uciok", self.timeout, "uciok")
+            for option in options:
+                if "=" not in option:
+                    raise ValueError(f"Invalid {label} option {option!r}; expected NAME=VALUE")
+                name, value = option.split("=", 1)
+                if not name.strip():
+                    raise ValueError(f"Empty option name in {option!r}")
+                self.send(f"setoption name {name.strip()} value {value}")
+            self.ready()
+        except Exception:
+            self.close()
+            raise
+
+    def _read_stdout(self) -> None:
+        assert self.proc.stdout is not None
+        try:
+            for line in self.proc.stdout:
+                self._lines.put(line.rstrip("\r\n"))
+        finally:
+            self._lines.put(None)
+
+    def send(self, command: str) -> None:
+        if self.proc.poll() is not None:
+            raise EngineExited(f"{self.label} engine exited with code {self.proc.returncode}")
+        assert self.proc.stdin is not None
+        try:
+            with self._write_lock:
+                self.proc.stdin.write(command + "\n")
+                self.proc.stdin.flush()
+        except (BrokenPipeError, OSError) as exc:
+            raise EngineExited(f"Could not write to {self.label} engine: {exc}") from exc
+
+    def _read_until(self, predicate, timeout: float, expected: str) -> str:
+        deadline = time.monotonic() + timeout
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise EngineTimeout(f"{self.label} engine timed out waiting for {expected}")
+            try:
+                line = self._lines.get(timeout=remaining)
+            except queue.Empty as exc:
+                raise EngineTimeout(f"{self.label} engine timed out waiting for {expected}") from exc
+            if line is None:
+                raise EngineExited(
+                    f"{self.label} engine closed stdout waiting for {expected} "
+                    f"(exit code {self.proc.poll()})"
+                )
+            if predicate(line):
+                return line
+
+    def ready(self) -> None:
+        self.send("isready")
+        self._read_until(lambda line: line == "readyok", self.timeout, "readyok")
+
+    def new_game(self) -> None:
+        self.send("ucinewgame")
+        self.ready()
+
+    def position_fen(self, moves: Sequence[str]) -> FenState:
+        command = "position startpos"
+        if moves:
+            command += " moves " + " ".join(moves)
+        self.send(command)
+        self.send("fen")
+        line = self._read_until(lambda item: item.startswith("fen "), self.timeout, "fen response")
+        return parse_fen(line[4:])
+
+    def bestmove(self, moves: Sequence[str], movetime_ms: Optional[int], nodes: Optional[int]) -> str:
+        command = "position startpos"
+        if moves:
+            command += " moves " + " ".join(moves)
+        self.send(command)
+        self.send(f"go nodes {nodes}" if nodes is not None else f"go movetime {movetime_ms}")
+        line = self._read_until(lambda item: item.startswith("bestmove "), self.timeout, "bestmove")
+        tokens = line.split()
+        if len(tokens) < 2:
+            raise EngineProtocolError(f"{self.label} malformed bestmove line: {line!r}")
+        move = tokens[1]
+        if move.lower() in {"none", "0000", "(none)"}:
+            return "none"
+        if not MOVE_RE.fullmatch(move):
+            raise EngineProtocolError(f"{self.label} invalid PDN move token: {move!r}")
+        return move
+
+    def close(self) -> None:
+        if not hasattr(self, "proc"):
+            return
+        if self.proc.poll() is None:
+            try:
+                assert self.proc.stdin is not None
+                with self._write_lock:
+                    self.proc.stdin.write("quit\n")
+                    self.proc.stdin.flush()
+                self.proc.wait(timeout=2.0)
+            except Exception:
+                self.proc.kill()
+                try:
+                    self.proc.wait(timeout=2.0)
+                except subprocess.TimeoutExpired:
+                    pass
+        if hasattr(self, "_reader") and self._reader.is_alive():
+            self._reader.join(timeout=0.2)
+
+
+def _candidate_to_move(a_is_black: bool, side: str) -> bool:
+    return (side == "B") == a_is_black
+
+
+def _game_result(
+    pair: int, game: int, opening: Sequence[str], a_is_black: bool, result: float,
+    plies: int, final_fen: str, termination: str, moves: Sequence[str],
+) -> GameResult:
+    outcome = "win" if result == 1.0 else "draw" if result == 0.5 else "loss"
+    return GameResult(
+        pair, game, list(opening), "black" if a_is_black else "white",
+        result, outcome, plies, final_fen, termination, list(moves),
+    )
+
+
+def play_game(
+    engine_a: EngineProcess, engine_b: EngineProcess, opening: Sequence[str],
+    a_is_black: bool, pair: int, game: int, movetime_ms: Optional[int],
+    nodes: Optional[int], max_plies: int,
+) -> GameResult:
+    """Play one game; the returned score is always from engine A's perspective."""
+    engine_a.new_game()
+    engine_b.new_game()
+    moves: list[str] = []
+    seen: dict[str, int] = {}
+    referee = engine_a
+
+    current = referee.position_fen(moves)
+    if current.side != expected_side(len(moves)):
+        raise EngineProtocolError("Unexpected side to move at startpos")
+    seen[current.repetition_key] = 1
+
+    for move in opening:
+        if len(moves) >= max_plies:
+            raise StrengthLabError("max-plies is shorter than the selected opening")
+        if not MOVE_RE.fullmatch(move):
+            raise StrengthLabError(f"Invalid built-in opening move: {move}")
+        moves.append(move)
+        current = referee.position_fen(moves)
+        if current.side != expected_side(len(moves)):
+            raise EngineProtocolError(f"Built-in opening is illegal at ply {len(moves)}: {moves}")
+        seen[current.repetition_key] = seen.get(current.repetition_key, 0) + 1
+
+    other_fen = engine_b.position_fen(moves)
+    if other_fen.raw != current.raw:
+        raise EngineProtocolError(
+            f"Engines disagree on opening position: A={current.raw!r}, B={other_fen.raw!r}"
+        )
+
+    while len(moves) < max_plies:
+        a_to_move = _candidate_to_move(a_is_black, current.side)
+        to_move = engine_a if a_to_move else engine_b
+        try:
+            move = to_move.bestmove(moves, movetime_ms, nodes)
+        except EngineTimeout:
+            return _game_result(
+                pair, game, opening, a_is_black, 0.0 if a_to_move else 1.0,
+                len(moves), current.raw, f"timeout:{to_move.label}", moves,
+            )
+        except EngineExited:
+            return _game_result(
+                pair, game, opening, a_is_black, 0.0 if a_to_move else 1.0,
+                len(moves), current.raw, f"engine-exit:{to_move.label}", moves,
+            )
+
+        if move == "none":
+            return _game_result(
+                pair, game, opening, a_is_black, 0.0 if a_to_move else 1.0,
+                len(moves), current.raw, "no-legal-move", moves,
+            )
+
+        moves.append(move)
+        next_state = referee.position_fen(moves)
+        if next_state.side != expected_side(len(moves)):
+            return _game_result(
+                pair, game, opening, a_is_black, 0.0 if a_to_move else 1.0,
+                len(moves) - 1, current.raw, f"illegal-move:{to_move.label}:{move}",
+                moves[:-1],
+            )
+
+        current = next_state
+        seen[current.repetition_key] = seen.get(current.repetition_key, 0) + 1
+        if current.quiet_plies >= 80:
+            return _game_result(
+                pair, game, opening, a_is_black, 0.5, len(moves), current.raw,
+                "forty-move-rule", moves,
+            )
+        if current.quiet_plies >= 4 and seen[current.repetition_key] >= 3:
+            return _game_result(
+                pair, game, opening, a_is_black, 0.5, len(moves), current.raw,
+                "threefold-repetition", moves,
+            )
+
+    return _game_result(
+        pair, game, opening, a_is_black, 0.5, len(moves), current.raw,
+        "max-plies-adjudication", moves,
+    )
+
+
+def _parse_command(value: str, label: str) -> list[str]:
+    command = shlex.split(value)
+    if not command:
+        raise argparse.ArgumentTypeError(f"{label} command must not be empty")
+    return command
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Run deterministic paired-colour AegisCheckers engine gauntlets."
+    )
+    parser.add_argument("engine_a", help="candidate engine command")
+    parser.add_argument("engine_b", help="incumbent engine command")
+    parser.add_argument("--pairs", type=int, default=14, help="paired openings; each plays both colours")
+    parser.add_argument("--seed", type=int, default=20261220, help="opening-order seed")
+    search = parser.add_mutually_exclusive_group()
+    search.add_argument("--movetime-ms", type=int, default=100, help="time per move (default: 100 ms)")
+    search.add_argument("--nodes", type=int, help="node budget per move")
+    parser.add_argument("--timeout", type=float, default=30.0, help="engine response timeout in seconds")
+    parser.add_argument("--max-plies", type=int, default=200, help="maximum total plies before draw")
+    parser.add_argument("--opt-a", action="append", default=None, metavar="NAME=VALUE")
+    parser.add_argument("--opt-b", action="append", default=None, metavar="NAME=VALUE")
+    parser.add_argument("--output", default="strength-lab.jsonl", help="per-game JSONL output")
+    parser.add_argument("--summary", default="strength-lab-summary.json", help="summary JSON output")
+    return parser
+
+
+def _print_summary(summary: Summary) -> None:
+    print("\nAegis Strength Lab — Candidate A vs Incumbent B")
+    print(f"Games: {summary.games} in {summary.pairs} paired openings")
+    print(f"Score: +{summary.wins} ={summary.draws} -{summary.losses} ({summary.score * 100:.2f}%)")
+    elo_text = f"{summary.elo:+.1f}" if math.isfinite(summary.elo) else ("+inf" if summary.elo > 0 else "-inf")
+    print(f"Estimated Elo difference: {elo_text}")
+    if summary.elo_ci95:
+        low, high = summary.elo_ci95
+        print(f"Paired 95% Elo interval: [{low:+.1f}, {high:+.1f}]")
+        assert summary.paired_los is not None
+        print(f"Paired likelihood of superiority (approx.): {summary.paired_los * 100:.1f}%")
+    else:
+        print("Paired confidence interval: unavailable (need at least two opening pairs)")
+    print("Results: JSONL game log + JSON summary")
+
+
+def run(args: argparse.Namespace) -> Summary:
+    if args.pairs < 1 or args.max_plies < 2 or args.timeout <= 0:
+        raise ValueError("pairs and timeout must be positive; max-plies must be at least two")
+    if args.nodes is not None and args.nodes < 1:
+        raise ValueError("nodes must be positive")
+    if args.movetime_ms is not None and args.movetime_ms < 1:
+        raise ValueError("movetime-ms must be positive")
+
+    command_a = _parse_command(args.engine_a, "engine A")
+    command_b = _parse_command(args.engine_b, "engine B")
+    options_a = args.opt_a if args.opt_a is not None else ["OwnBook=false"]
+    options_b = args.opt_b if args.opt_b is not None else ["OwnBook=false"]
+    openings = scheduled_openings(args.pairs, args.seed)
+
+    output_path = Path(args.output)
+    summary_path = Path(args.summary)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    summary_path.parent.mkdir(parents=True, exist_ok=True)
+
+    engine_a = EngineProcess(command_a, options_a, args.timeout, "A")
+    try:
+        engine_b = EngineProcess(command_b, options_b, args.timeout, "B")
+    except Exception:
+        engine_a.close()
+        raise
+
+    results: list[GameResult] = []
+    try:
+        with output_path.open("w", encoding="utf-8") as stream:
+            metadata = {
+                "type": "metadata", "engine_a": command_a, "engine_b": command_b,
+                "options_a": options_a, "options_b": options_b, "pairs": args.pairs,
+                "seed": args.seed,
+                "movetime_ms": args.movetime_ms if args.nodes is None else None,
+                "nodes": args.nodes, "max_plies": args.max_plies,
+            }
+            stream.write(json.dumps(metadata, sort_keys=True) + "\n")
+            stream.flush()
+
+            for pair_index, opening in enumerate(openings, start=1):
+                for game_in_pair, a_is_black in enumerate((True, False), start=1):
+                    game_number = (pair_index - 1) * 2 + game_in_pair
+                    result = play_game(
+                        engine_a, engine_b, opening, a_is_black, pair_index,
+                        game_number, args.movetime_ms if args.nodes is None else None,
+                        args.nodes, args.max_plies,
+                    )
+                    results.append(result)
+                    stream.write(json.dumps({"type": "game", **result.to_dict()}, sort_keys=True) + "\n")
+                    stream.flush()
+                    print(
+                        f"Pair {pair_index}/{args.pairs}, game {game_in_pair}/2: "
+                        f"A {result.outcome} ({result.termination}), plies={result.plies}",
+                        flush=True,
+                    )
+
+            summary = summarize(results)
+            payload = {"type": "summary", **summary.to_dict()}
+            stream.write(json.dumps(payload, sort_keys=True) + "\n")
+            stream.flush()
+            summary_path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    finally:
+        engine_a.close()
+        engine_b.close()
+
+    _print_summary(summary)
+    return summary
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        run(args)
+    except (StrengthLabError, ValueError, OSError) as exc:
+        print(f"strength-lab: error: {exc}", file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
