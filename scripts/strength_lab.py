@@ -590,8 +590,8 @@ def play_game(
             )
         seen[current.repetition_key] = seen.get(current.repetition_key, 0) + 1
 
-    # Engine A is the referee and must support the custom "fen" command.
-    # Engine B may be an older UCI-compatible revision without that diagnostic
+    # Engine A is the referee and must support the custom "fen" and "validate" commands.
+    # Engine B may be an older UCI-compatible revision without those diagnostics.
     # command; every move it returns is still replayed and checked by A.
 
     while len(moves) <= max_plies:
@@ -721,7 +721,7 @@ def _print_summary(summary: Summary) -> None:
     print("Results: JSONL game log + JSON summary")
 
 
-def run(args: argparse.Namespace) -> Summary:
+def run(args: argparse.Namespace) -> Optional[Summary]:
     if args.pairs < 1 or args.max_plies < 2 or args.timeout <= 0:
         raise ValueError("pairs and timeout must be positive; max-plies must be at least two")
     if args.nodes is not None and args.nodes < 1:
