@@ -42,6 +42,26 @@ bool has_captures(const Board& b) {
     return false;
 }
 
+
+// O(1) quiet-move availability test. The reverse shifts map empty landing
+// squares back to their possible source squares, matching generate_quiets().
+bool has_quiet_moves(const Board& b) {
+    const Color us = b.side_to_move();
+    const Bitboard empty = b.empty();
+    const Bitboard men = b.men(us);
+    const Bitboard kings = b.kings_of(us);
+
+    const Bitboard forward_sources = (us == BLACK)
+        ? (shift_ur(empty) | shift_ul(empty))
+        : (shift_dr(empty) | shift_dl(empty));
+    if (men & forward_sources) return true;
+
+    const Bitboard all_king_sources =
+        shift_ur(empty) | shift_ul(empty) |
+        shift_dr(empty) | shift_dl(empty);
+    return (kings & all_king_sources) != 0;
+}
+
 namespace {
 
 void extend_jump(Square start_sq, Square cur_sq, bool is_king, Color us,
