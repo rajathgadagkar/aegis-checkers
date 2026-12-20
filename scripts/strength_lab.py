@@ -19,13 +19,33 @@ from pathlib import Path
 from typing import Any, Optional, Sequence
 
 
-OPENINGS: list[list[str]] = [
+# Short two-ply ballot positions provide broad first-move coverage while
+# avoiding dependence on a particular engine's deeper opening-book assets.
+BASELINE_OPENINGS: list[list[str]] = [
     ["11-15", "23-19"], ["11-15", "22-18"], ["11-15", "23-18"],
     ["11-15", "21-17"], ["11-15", "24-19"], ["11-15", "24-20"],
     ["9-14", "22-18"], ["9-14", "22-17"], ["10-14", "22-18"],
     ["10-15", "22-18"], ["11-16", "24-20"], ["12-16", "24-20"],
     ["9-13", "22-18"], ["10-14", "24-19"],
 ]
+
+# Additional short lines sampled from the engine's checked-in opening book.
+# Keep each entry at a fixed two-ply prefix so the two engines start from the
+# same fair opening-position distribution, while reducing overlap with baseline.
+EXTENDED_OPENINGS: list[list[str]] = [
+    ["9-14", "23-19"], ["9-14", "24-19"], ["9-14", "21-17"],
+    ["9-13", "23-19"], ["9-13", "24-20"], ["9-13", "21-17"],
+    ["10-14", "23-19"], ["10-14", "21-17"],
+    ["10-15", "23-19"], ["10-15", "24-19"], ["10-15", "21-17"],
+    ["11-15", "23-18"], ["11-15", "22-17"],
+    ["11-16", "23-18"], ["11-16", "22-18"], ["11-16", "21-17"],
+    ["12-16", "23-19"], ["12-16", "22-18"], ["12-16", "21-17"],
+]
+
+OPENING_SUITES: dict[str, list[list[str]]] = {
+    "baseline": BASELINE_OPENINGS,
+    "extended": BASELINE_OPENINGS + EXTENDED_OPENINGS,
+}
 MOVE_RE = re.compile(r"^(?:\d{1,2}-\d{1,2}|\d{1,2}(?:x\d{1,2})+)$")
 FEN_SIDE_RE = re.compile(r"^([BW]):")
 QUIET_RE = re.compile(r"(?:^|:)H(\d+)(?:$|:)")
@@ -119,19 +139,22 @@ def expected_side(move_count: int) -> str:
     return "B" if move_count % 2 == 0 else "W"
 
 
-def scheduled_openings(pairs: int, seed: int) -> list[list[str]]:
-    """Return a reproducible, balanced schedule over the built-in opening suite.
-
-    Repetitions are shuffled in independent rounds so no fixed opening receives
-    every remainder match when pairs is not divisible by the suite size.
-    Statistical intervals aggregate repeated matches by opening identity.
-    """
+def scheduled_openings(
+    pairs: int, seed: int, suite: str = "baseline",
+) -> list[list[str]]:
+    """Return a balanced, reproducible schedule from a named opening suite."""
     if pairs < 1:
         raise ValueError("pairs must be positive")
+    try:
+        source = OPENING_SUITES[suite]
+    except KeyError as exc:
+        raise ValueError(
+            f"unknown opening suite {suite!r}; choose from {', '.join(OPENING_SUITES)}"
+        ) from exc
     rng = random.Random(seed)
     schedule: list[list[str]] = []
     while len(schedule) < pairs:
-        pool = [opening[:] for opening in OPENINGS]
+        pool = [opening[:] for opening in source]
         rng.shuffle(pool)
         schedule.extend(pool[:pairs - len(schedule)])
     return schedule
@@ -545,7 +568,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("engine_a", help="candidate engine command")
     parser.add_argument("engine_b", help="incumbent engine command")
-    parser.add_argument("--pairs", type=int, default=14, help="paired openings; each plays both colours")
+    parser.add_argument("--pairs", type=int, default=14, help="paired opening match sets; each plays both colours")
+    parser.add_argument(
+        "--opening-suite", choices=sorted(OPENING_SUITES), default="baseline",
+        help="baseline (14) or extended (33) distinct two-ply openings",
+    )
     parser.add_argument("--seed", type=int, default=20261220, help="opening-order seed")
     search = parser.add_mutually_exclusive_group()
     search.add_argument("--movetime-ms", type=int, default=100, help="time per move (default: 100 ms)")
@@ -569,7 +596,8 @@ def _print_summary(summary: Summary) -> None:
         f"Games: {summary.games} in {summary.pairs} paired match sets "
         f"across {summary.opening_groups} distinct openings"
     )
-    print(f"Score: +{summary.wins} ={summary.draws} -{summary.losses} ({summary.score * 100:.2f}%)")
+    print(f"Observed game score: +{summary.wins} ={summary.draws} -{summary.losses} ({summary.score * 100:.2f}%)")
+    print("Opening-group interval and LOS are exploratory diagnostics, not a calibrated engine Elo rating.")
     elo_text = f"{summary.elo:+.1f}" if math.isfinite(summary.elo) else ("+inf" if summary.elo > 0 else "-inf")
     print(f"Estimated Elo difference: {elo_text}")
     if summary.elo_ci95:
@@ -603,7 +631,7 @@ def run(args: argparse.Namespace) -> Summary:
 
     options_a = options_with_defaults(args.opt_a)
     options_b = options_with_defaults(args.opt_b)
-    openings = scheduled_openings(args.pairs, args.seed)
+    openings = scheduled_openings(args.pairs, args.seed, args.opening_suite)
 
     output_path = Path(args.output)
     summary_path = Path(args.summary)
@@ -633,6 +661,8 @@ def run(args: argparse.Namespace) -> Summary:
                 "cwd_a": engine_a.cwd or str(Path.cwd().resolve()),
                 "cwd_b": engine_b.cwd or str(Path.cwd().resolve()),
                 "options_a": options_a, "options_b": options_b, "pairs": args.pairs,
+                "opening_suite": args.opening_suite,
+                "distinct_openings_available": len(OPENING_SUITES[args.opening_suite]),
                 "seed": args.seed,
                 "movetime_ms": args.movetime_ms if args.nodes is None else None,
                 "nodes": args.nodes, "max_plies": args.max_plies,
