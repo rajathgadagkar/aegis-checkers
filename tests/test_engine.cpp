@@ -14,6 +14,18 @@
 
 using namespace checkers;
 
+namespace checkers {
+// Narrow friend access for unit-testing horizon behavior without making
+// qsearch or Worker part of the public engine API.
+struct SearcherTestAccess {
+    static int qsearch(Searcher& search, Board& board, int ply = 0) {
+        Searcher::Worker worker;
+        worker.acc_stack.reset_root(board);
+        return search.qsearch(worker, board, -SCORE_INF, SCORE_INF, ply);
+    }
+};
+} // namespace checkers
+
 static int g_passed = 0;
 static int g_failed = 0;
 
@@ -122,6 +134,28 @@ int main() {
         std::string fen = "W:WK1,14,22:B5,K19,27";
         CHECK(b.set_fen(fen), "set_fen succeeds");
         CHECK(b.to_fen() == fen, "FEN roundtrip exact match");
+    }
+
+    // 7a. Quiet-horizon terminal detection (blocked side to move loses)
+    {
+        Board blocked;
+        CHECK(blocked.set_fen("B:W1,2,3,29,30:B25"), "parse blocked qsearch position");
+        CHECK(!has_captures(blocked), "blocked qsearch position has no captures");
+        CHECK(!has_quiet_moves(blocked), "blocked qsearch position has no quiet moves");
+        MoveList legal;
+        generate_moves(blocked, legal);
+        CHECK(legal.empty(), "blocked qsearch position has no legal moves");
+
+        Searcher searcher(4, 1);
+        const int terminal = SearcherTestAccess::qsearch(searcher, blocked, 7);
+        CHECK(terminal == -SCORE_WIN + 7, "qsearch scores an immobilized side as a loss");
+
+        Board mobile;
+        CHECK(mobile.set_fen("B:W1,2,3,29:B25"), "parse mobile qsearch position");
+        CHECK(has_quiet_moves(mobile), "mobile qsearch position has a quiet move");
+        const int ordinary = SearcherTestAccess::qsearch(searcher, mobile, 7);
+        CHECK(ordinary > -SCORE_WIN_IN_MAX && ordinary < SCORE_WIN_IN_MAX,
+              "qsearch does not score a mobile quiet position as terminal");
     }
 
     // 8. Exact Retrograde Tablebase verification
