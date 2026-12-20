@@ -126,6 +126,15 @@ void UCIEngine::handle_command(const std::string& line) {
         stop_search_thread();
         println("validation " + std::to_string(last_position_applied_) + " " +
                 std::to_string(last_position_expected_));
+    } else if (cmd == "legalmoves") {
+        stop_search_thread();
+        MoveList legal_moves;
+        generate_moves(board_, legal_moves);
+        std::string response = "legalmoves";
+        for (const Move& move : legal_moves) {
+            response += " " + move.to_pdn();
+        }
+        println(response);
     } else if (cmd == "d") {
         println(board_.to_ascii());
         println("Static eval (HCE): " + std::to_string(eval::evaluate_hce(board_)) + " cp");
