@@ -82,8 +82,10 @@ make tbgen          # Build multi-threaded 2..6-piece retrograde TB generator
 ./aegis-tbgen --pieces 5 --threads 8 --out tablebases/aegis-5pc.tb
 
 make nnue-trainer   # Build self-play + cosine-LR + SWA NNUE trainer
-./aegis-nnue-trainer --selfplay-net networks/aegis-ck-v3.nnue --games 2500 --depth 9 --epochs 25 --threads 8 --out networks/aegis-ck-v4.nnue
+./aegis-nnue-trainer --selfplay-net networks/aegis-ck-v5.nnue --games 2500 --depth 9 --epochs 25 --threads 8 --seed 20261220 --out networks/aegis-ck-v6.nnue
 ```
+
+The CMake build also creates the `aegis-nnue-trainer` target. Self-play uses a deterministic seed for each game and merges samples in game-index order, so worker scheduling does not change the corpus for the same seed and engine build. Reuse a seed to reproduce a batch; choose a different `--seed` when appending a new batch.
 
 > [!NOTE]
 > Prebuilt binaries for **7 platforms** (Windows AVX2/portable, macOS ARM64/x86_64, Linux AVX2/portable/ARM64) — each bundled with `aegis-checkers`, `aegis-tbgen`, `networks/aegis-ck-v3.nnue`, `tablebases/aegis-4pc.tb`, and `SHA256SUMS.txt` — are available on the **[GitHub Releases](https://github.com/rajathgadagkar/aegis-checkers/releases)** page.
