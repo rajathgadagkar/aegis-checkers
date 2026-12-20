@@ -47,6 +47,7 @@ jobs:
           "$BIN" bench 10
           printf "uci\nposition startpos moves 11-15 23-19\nfen\nquit\n" | "$BIN" | grep "^fen " > /dev/null
           printf "uci\nisready\nposition startpos moves 11-15 23-19\ngo depth 8\nquit\n" | "$BIN" | grep "bestmove " > /dev/null
+          python scripts/strength_lab.py "$BIN" "$BIN" --pairs 1 --max-plies 8 --movetime-ms 5 --timeout 30 --output build/strength-lab-smoke.jsonl --summary build/strength-lab-smoke-summary.json
           {
             printf "uci\nsetoption name OwnBook value false\nposition startpos\ngo infinite\nisready\n"
             sleep 0.2
