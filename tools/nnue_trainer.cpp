@@ -6,6 +6,7 @@
 #include "nnue.hpp"
 #include "search.hpp"
 #include "tb.hpp"
+#include "training_rng.hpp"
 #include "zobrist.hpp"
 
 #include <algorithm>
@@ -13,7 +14,6 @@
 #include <chrono>
 #include <cmath>
 #include <iostream>
-#include <mutex>
 #include <fstream>
 #include <random>
 #include <string>
@@ -50,7 +50,7 @@ int main(int argc, char** argv) {
     double wdl_blend = 0.25;
     std::string selfplay_net;
     std::string out_path = "networks/aegis-ck-v2.nnue";
-    uint64_t seed = 0;                 // vary per batch so accumulated datasets don't duplicate games
+    uint64_t seed = 0;                 // pass a different --seed for each accumulated self-play batch
     std::string save_data;             // append generated samples (binary) to this file
     std::vector<std::string> load_data; // extra sample files to train on
     std::string init_net;              // warm-start weights from an existing .nnue
@@ -89,15 +89,17 @@ int main(int argc, char** argv) {
               << " on " << threads << " threads (TB up to " << tb::max_pieces() << "-piece)...\n"
               << std::flush;
 
-    std::vector<Sample> train_ds;
+    if (num_games < 0 || search_depth < 1 || epochs < 1 || threads < 1) {
+        std::cerr << "Error: games must be non-negative; depth, epochs and threads must be positive.\\n";
+        return 1;
+    }
+
+    std::vector<std::vector<Sample>> samples_by_game(static_cast<size_t>(num_games));
     std::vector<Sample> val_ds;
-    std::mutex ds_mtx;
     std::atomic<int> games_done{0};
 
-    auto gen_worker = [&](int tid) {
+    auto gen_worker = [&]() {
         Searcher searcher(4, 1);
-        std::mt19937_64 rng(0xAE625000ULL + static_cast<uint64_t>(tid) * 7919ULL + seed * 0x9E3779B97F4A7C15ULL);
-        std::vector<Sample> local_train, local_val;
 
         while (true) {
             int g = games_done.fetch_add(1);
@@ -105,7 +107,8 @@ int main(int argc, char** argv) {
 
             Board b;
             b.set_startpos();
-            searcher.clear_tt();
+            searcher.reset_for_new_game();
+            std::mt19937_64 rng(training_rng::game_seed(seed, static_cast<uint64_t>(g)));
 
             // 4..7 random opening plies for broad coverage
             int rand_plies = 4 + static_cast<int>(rng() % 4);
@@ -171,29 +174,32 @@ int main(int argc, char** argv) {
                 b.make_move(r.best_move);
             }
 
-            // Leak-free 5% game-level validation split
-            bool is_val = (g % 20 == 0);
-            auto& dst = is_val ? local_val : local_train;
             for (auto& s : game_samples) {
                 s.result = static_cast<int8_t>(s.side == BLACK ? game_res_black : -game_res_black);
-                dst.push_back(s);
             }
+            samples_by_game[static_cast<size_t>(g)] = std::move(game_samples);
         }
-
-        std::lock_guard<std::mutex> lk(ds_mtx);
-        train_ds.insert(train_ds.end(), local_train.begin(), local_train.end());
-        val_ds.insert(val_ds.end(), local_val.begin(), local_val.end());
     };
 
     auto t0 = std::chrono::steady_clock::now();
     std::vector<std::thread> pool;
-    for (int t = 0; t < threads; ++t) pool.emplace_back(gen_worker, t);
+    for (int t = 0; t < threads; ++t) pool.emplace_back(gen_worker);
     for (auto& th : pool) th.join();
     auto gen_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now() - t0).count();
 
-    std::cout << "Collected " << train_ds.size() << " train + " << val_ds.size()
-              << " val quiet positions in " << gen_ms << " ms.\n" << std::flush;
+    std::vector<Sample> train_ds;
+    std::vector<Sample> val_ds;
+    for (int g = 0; g < num_games; ++g) {
+        const bool is_val = (g % 20 == 0); // stable, leak-free game-level split
+        auto& dst = is_val ? val_ds : train_ds;
+        const auto& game_samples = samples_by_game[static_cast<size_t>(g)];
+        dst.insert(dst.end(), game_samples.begin(), game_samples.end());
+    }
+
+    std::cout << "Self-play master seed: " << seed << "\\n"
+              << "Collected " << train_ds.size() << " train + " << val_ds.size()
+              << " val quiet positions in " << gen_ms << " ms.\\n" << std::flush;
 
     // Persist freshly generated samples (append) so datasets can be built across runs
     if (!save_data.empty() && (!train_ds.empty() || !val_ds.empty())) {
@@ -235,7 +241,7 @@ int main(int argc, char** argv) {
     std::vector<float> swa_out_w(BKT * 2 * HID, 0.0f), swa_out_b(BKT, 0.0f);
     int swa_count = 0;
 
-    std::mt19937 rng(1337);
+    std::mt19937 rng(static_cast<std::mt19937::result_type>(\n        training_rng::game_seed(seed, UINT64_MAX)));
     std::normal_distribution<float> dist_ft(0.0f, 0.06f);
     std::normal_distribution<float> dist_out(0.0f, 0.04f);
     for (auto& x : ft_w) x = dist_ft(rng);
