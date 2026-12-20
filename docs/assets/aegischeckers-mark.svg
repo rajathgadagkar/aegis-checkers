@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-labelledby="title desc">
+  <title id="title">AegisCheckers crowned checker mark</title>
+  <desc id="desc">An original obsidian-black checker medallion with a sculpted gold crown and concentric gold edging.</desc>
+  <defs>
+    <radialGradient id="disc" cx="34%" cy="23%" r="82%">
+      <stop offset="0" stop-color="#34312b"/>
+      <stop offset=".42" stop-color="#171613"/>
+      <stop offset="1" stop-color="#050505"/>
+    </radialGradient>
+    <linearGradient id="gold" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#fff0b8"/>
+      <stop offset=".22" stop-color="#e9bd62"/>
+      <stop offset=".55" stop-color="#a96f20"/>
+      <stop offset=".78" stop-color="#f1cc79"/>
+      <stop offset="1" stop-color="#8a5718"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#f8d98d"/>
+      <stop offset=".18" stop-color="#8d5d21"/>
+      <stop offset=".48" stop-color="#21190f"/>
+      <stop offset=".78" stop-color="#d5a34d"/>
+      <stop offset="1" stop-color="#5c3914"/>
+    </linearGradient>
+    <filter id="shadow" x="-30%" y="-30%" width="160%" height="170%">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="13"/>
+      <feOffset dy="12"/>
+      <feComponentTransfer><feFuncA type="linear" slope=".55"/></feComponentTransfer>
+      <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <filter id="glow" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="7" result="blur"/>
+      <feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+  <g filter="url(#shadow)">
+    <ellipse cx="256" cy="280" rx="190" ry="157" fill="#030303" stroke="#5a3b16" stroke-width="7"/>
+    <path d="M65 244 C70 337 146 410 256 414 C366 410 442 337 447 244 L430 276 C415 352 345 389 256 392 C167 389 97 352 82 276 Z" fill="url(#rim)" stroke="#98651f" stroke-width="3"/>
+    <ellipse cx="256" cy="236" rx="190" ry="158" fill="url(#rim)" stroke="#f2cf80" stroke-width="4"/>
+    <ellipse cx="256" cy="229" rx="176" ry="143" fill="url(#disc)" stroke="#271d11" stroke-width="5"/>
+    <ellipse cx="256" cy="218" rx="156" ry="119" fill="none" stroke="#8b632e" stroke-opacity=".58" stroke-width="2"/>
+    <path d="M128 143 C177 89 329 79 384 145" fill="none" stroke="#fff0c2" stroke-opacity=".22" stroke-width="7" stroke-linecap="round"/>
+    <path d="M158 283 L183 170 L232 221 L256 126 L280 221 L329 170 L354 283 Z" fill="url(#gold)" stroke="#6f4716" stroke-width="5" stroke-linejoin="round"/>
+    <path d="M158 283 Q256 310 354 283 L344 308 Q256 333 168 308 Z" fill="url(#gold)" stroke="#6f4716" stroke-width="4" stroke-linejoin="round"/>
+    <path d="M173 283 Q256 303 339 283" fill="none" stroke="#fff0bd" stroke-opacity=".8" stroke-width="4" stroke-linecap="round"/>
+    <circle cx="183" cy="167" r="10" fill="#ffe9a8" stroke="#98641e" stroke-width="3"/>
+    <circle cx="256" cy="124" r="11" fill="#ffe9a8" stroke="#98641e" stroke-width="3"/>
+    <circle cx="329" cy="167" r="10" fill="#ffe9a8" stroke="#98641e" stroke-width="3"/>
+    <path d="M138 339 C177 370 215 383 256 384 C297 383 335 370 374 339" fill="none" stroke="#f1c66e" stroke-opacity=".58" stroke-width="3"/>
+  </g>
+  <path d="M256 49 L261 60 L273 62 L264 70 L266 82 L256 76 L246 82 L248 70 L239 62 L251 60 Z" fill="url(#gold)" filter="url(#glow)" opacity=".9"/>
+</svg>
