@@ -433,6 +433,15 @@ class EngineProcess:
         except ValueError as exc:
             raise EngineProtocolError(f"{self.label} malformed validation counters: {line!r}") from exc
 
+    def legal_moves(self) -> list[str]:
+        self.send("legalmoves")
+        line = self._read_until(
+            lambda item: item.startswith("legalmoves"),
+            self.timeout,
+            "legal-moves response",
+        )
+        return line.split()[1:]
+
     def bestmove(self, moves: Sequence[str], movetime_ms: Optional[int], nodes: Optional[int]) -> str:
         command = "position startpos"
         if moves:
@@ -523,9 +532,12 @@ def validate_opening_suite(referee: EngineProcess, openings: Sequence[Sequence[s
             moves.append(move)
             applied, expected = referee.validate_position(moves)
             if applied != expected:
+                legal_position = referee.position_fen(moves[:applied])
+                legal_moves = referee.legal_moves()
                 raise StrengthLabError(
                     f"Illegal book/curated opening {list(opening)} at ply {ply}: "
-                    f"referee applied {applied}/{expected} moves"
+                    f"referee applied {applied}/{expected} moves; "
+                    f"position={legal_position.raw}; legal_moves={legal_moves}"
                 )
             current = referee.position_fen(moves)
             if current.side != expected_side(len(moves)):
