@@ -219,18 +219,24 @@ def summarize(results: Sequence[GameResult]) -> Summary:
 class EngineProcess:
     """Line-oriented UCI wrapper with bounded waits and EOF detection."""
 
-    def __init__(self, command: Sequence[str], options: Sequence[str], timeout: float, label: str):
+    def __init__(
+        self, command: Sequence[str], options: Sequence[str], timeout: float,
+        label: str, cwd: Optional[str] = None,
+    ):
         if not command:
             raise ValueError(f"{label} engine command is empty")
         self.command = list(command)
         self.timeout = timeout
         self.label = label
+        self.cwd = str(Path(cwd).resolve()) if cwd is not None else None
+        self.engine_name: Optional[str] = None
+        self.engine_author: Optional[str] = None
         self._lines: queue.Queue[Optional[str]] = queue.Queue()
         self._write_lock = threading.Lock()
         try:
             self.proc = subprocess.Popen(
                 self.command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL, text=True, bufsize=1,
+                stderr=subprocess.DEVNULL, text=True, bufsize=1, cwd=self.cwd,
             )
         except OSError as exc:
             raise StrengthLabError(f"Cannot start {label} engine: {exc}") from exc
@@ -239,7 +245,7 @@ class EngineProcess:
         self._reader.start()
         try:
             self.send("uci")
-            self._read_until(lambda line: line == "uciok", self.timeout, "uciok")
+            self._read_uci_handshake()
             for option in options:
                 if "=" not in option:
                     raise ValueError(f"Invalid {label} option {option!r}; expected NAME=VALUE")
@@ -259,6 +265,16 @@ class EngineProcess:
                 self._lines.put(line.rstrip("\r\n"))
         finally:
             self._lines.put(None)
+
+    def _read_uci_handshake(self) -> None:
+        def capture_identity(line: str) -> bool:
+            if line.startswith("id name "):
+                self.engine_name = line[len("id name "):].strip()
+            elif line.startswith("id author "):
+                self.engine_author = line[len("id author "):].strip()
+            return line == "uciok"
+
+        self._read_until(capture_identity, self.timeout, "uciok")
 
     def send(self, command: str) -> None:
         if self.proc.poll() is not None:
@@ -386,11 +402,9 @@ def play_game(
             raise EngineProtocolError(f"Built-in opening is illegal at ply {len(moves)}: {moves}")
         seen[current.repetition_key] = seen.get(current.repetition_key, 0) + 1
 
-    other_fen = engine_b.position_fen(moves)
-    if other_fen.raw != current.raw:
-        raise EngineProtocolError(
-            f"Engines disagree on opening position: A={current.raw!r}, B={other_fen.raw!r}"
-        )
+    # Engine A is the referee and must support the custom "fen" command.
+    # Engine B may be an older UCI-compatible revision without that diagnostic
+    # command; every move it returns is still replayed and checked by A.
 
     while len(moves) <= max_plies:
         a_to_move = _candidate_to_move(a_is_black, current.side)
@@ -468,6 +482,8 @@ def build_parser() -> argparse.ArgumentParser:
     search.add_argument("--movetime-ms", type=int, default=100, help="time per move (default: 100 ms)")
     search.add_argument("--nodes", type=int, help="node budget per move")
     parser.add_argument("--timeout", type=float, default=30.0, help="engine response timeout in seconds")
+    parser.add_argument("--cwd-a", help="working directory for engine A (loads its relative NNUE/tablebase files)")
+    parser.add_argument("--cwd-b", help="working directory for engine B (loads its relative NNUE/tablebase files)")
     parser.add_argument("--max-plies", type=int, default=200, help="maximum total plies before draw")
     parser.add_argument("--opt-a", action="append", default=None, metavar="NAME=VALUE")
     parser.add_argument("--opt-b", action="append", default=None, metavar="NAME=VALUE")
@@ -520,9 +536,9 @@ def run(args: argparse.Namespace) -> Summary:
     output_path.parent.mkdir(parents=True, exist_ok=True)
     summary_path.parent.mkdir(parents=True, exist_ok=True)
 
-    engine_a = EngineProcess(command_a, options_a, args.timeout, "A")
+    engine_a = EngineProcess(command_a, options_a, args.timeout, "A", cwd=args.cwd_a)
     try:
-        engine_b = EngineProcess(command_b, options_b, args.timeout, "B")
+        engine_b = EngineProcess(command_b, options_b, args.timeout, "B", cwd=args.cwd_b)
     except Exception:
         engine_a.close()
         raise
@@ -532,6 +548,12 @@ def run(args: argparse.Namespace) -> Summary:
         with output_path.open("w", encoding="utf-8") as stream:
             metadata = {
                 "type": "metadata", "engine_a": command_a, "engine_b": command_b,
+                "engine_a_id_name": engine_a.engine_name,
+                "engine_a_id_author": engine_a.engine_author,
+                "engine_b_id_name": engine_b.engine_name,
+                "engine_b_id_author": engine_b.engine_author,
+                "cwd_a": engine_a.cwd or str(Path.cwd().resolve()),
+                "cwd_b": engine_b.cwd or str(Path.cwd().resolve()),
                 "options_a": options_a, "options_b": options_b, "pairs": args.pairs,
                 "seed": args.seed,
                 "movetime_ms": args.movetime_ms if args.nodes is None else None,
