@@ -44,6 +44,12 @@ class StrengthLabTests(unittest.TestCase):
         self.assertEqual(first, second)
         self.assertNotEqual(first, other)
         self.assertEqual(len(first), 20)
+        counts = {}
+        for opening in first:
+            key = tuple(opening)
+            counts[key] = counts.get(key, 0) + 1
+        self.assertLessEqual(max(counts.values()) - min(counts.values()), 1)
+        self.assertEqual(len(counts), len(lab.OPENINGS))
 
     def test_fen_parser_ignores_quiet_counter_for_repetition_key(self):
         first = lab.parse_fen("B:W21,22,K23:B1,2,3:H12")
@@ -73,29 +79,50 @@ class StrengthLabTests(unittest.TestCase):
 
     def test_summary_uses_paired_opening_units(self):
         results = [
-            lab.GameResult(1, 1, [], "black", 1.0, "win", 90, "", "no-legal-move", []),
-            lab.GameResult(1, 2, [], "white", 0.5, "draw", 100, "", "rule40", []),
-            lab.GameResult(2, 3, [], "black", 0.0, "loss", 110, "", "no-legal-move", []),
-            lab.GameResult(2, 4, [], "white", 0.5, "draw", 100, "", "rule40", []),
+            lab.GameResult(1, 1, ["11-15"], "black", 1.0, "win", 90, "", "no-legal-move", []),
+            lab.GameResult(1, 2, ["11-15"], "white", 0.5, "draw", 100, "", "rule40", []),
+            lab.GameResult(2, 3, ["9-14"], "black", 0.0, "loss", 110, "", "no-legal-move", []),
+            lab.GameResult(2, 4, ["9-14"], "white", 0.5, "draw", 100, "", "rule40", []),
         ]
         summary = lab.summarize(results)
         self.assertEqual((summary.wins, summary.draws, summary.losses), (1, 2, 1))
         self.assertEqual(summary.games, 4)
         self.assertEqual(summary.pairs, 2)
+        self.assertEqual(summary.opening_groups, 2)
         self.assertAlmostEqual(summary.score, 0.5)
         self.assertAlmostEqual(summary.elo, 0.0)
         self.assertIsNotNone(summary.score_ci95)
         self.assertIsNotNone(summary.elo_ci95)
 
+    def test_repeated_opening_matches_share_one_statistical_unit(self):
+        results = [
+            lab.GameResult(1, 1, ["11-15"], "black", 1.0, "win", 20, "", "x", []),
+            lab.GameResult(1, 2, ["11-15"], "white", 0.5, "draw", 20, "", "x", []),
+            lab.GameResult(2, 3, ["11-15"], "black", 0.5, "draw", 20, "", "x", []),
+            lab.GameResult(2, 4, ["11-15"], "white", 0.0, "loss", 20, "", "x", []),
+            lab.GameResult(3, 5, ["9-14"], "black", 1.0, "win", 20, "", "x", []),
+            lab.GameResult(3, 6, ["9-14"], "white", 0.5, "draw", 20, "", "x", []),
+            lab.GameResult(4, 7, ["9-14"], "black", 1.0, "win", 20, "", "x", []),
+            lab.GameResult(4, 8, ["9-14"], "white", 0.5, "draw", 20, "", "x", []),
+        ]
+        summary = lab.summarize(results)
+        self.assertEqual(summary.games, 8)
+        self.assertEqual(summary.pairs, 4)
+        self.assertEqual(summary.opening_groups, 2)
+        # With only two independent opening groups, the small-sample
+        # Student-t interval is deliberately much wider than a four-pair CI.
+        self.assertEqual(summary.score_ci95, [0.0, 1.0])
+
     def test_extreme_score_summary_is_strict_json(self):
         results = [
-            lab.GameResult(1, 1, [], "black", 1.0, "win", 20, "", "no-legal-move", []),
-            lab.GameResult(1, 2, [], "white", 1.0, "win", 20, "", "no-legal-move", []),
-            lab.GameResult(2, 3, [], "black", 1.0, "win", 20, "", "no-legal-move", []),
-            lab.GameResult(2, 4, [], "white", 1.0, "win", 20, "", "no-legal-move", []),
+            lab.GameResult(1, 1, ["11-15"], "black", 1.0, "win", 20, "", "no-legal-move", []),
+            lab.GameResult(1, 2, ["11-15"], "white", 1.0, "win", 20, "", "no-legal-move", []),
+            lab.GameResult(2, 3, ["9-14"], "black", 1.0, "win", 20, "", "no-legal-move", []),
+            lab.GameResult(2, 4, ["9-14"], "white", 1.0, "win", 20, "", "no-legal-move", []),
         ]
         payload = lab.summarize(results).to_dict()
         self.assertIsNone(payload["elo"])
+        self.assertEqual(payload["opening_groups"], 2)
         self.assertIn("unbounded", payload["elo_note"])
         self.assertLess(payload["score_ci95"][0], 1.0)
         self.assertAlmostEqual(payload["score_ci95"][1], 1.0)
