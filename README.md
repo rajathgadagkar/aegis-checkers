@@ -38,7 +38,7 @@ Every strong draughts engine combines three pillars &mdash; **Search**, **Evalua
 2. **Lazy incremental SIMD neural network (NNUE):** Evaluates positions with a compact, L2-resident `(128 -> 256)x2 -> 8` SCReLU neural network (`aegis-ck-v5.nnue`, `73 KB`, warm-start fine-tuned on `710k` depth-12 positions) using a **zero-copy null-move lazy accumulator stack**, **fused single-capture `sub_add_sub_feature`**, and **4-accumulator AVX2 / ARM NEON / WASM SIMD128 `screlu_dot_dual`** &mdash; with an automatic tapered Handcrafted Evaluation (HCE) fallback.
 3. **Exact retrograde tablebases &amp; df-pn solver:** Ships out of the box with a complete, mathematically exact **2&ndash;4-piece retrograde WDL database** (`8,297,088` solved positions, RLE-compressed to `1.3 MB`) paired with a **Depth-First Proof-Number Search (`df-pn`)** solver and **TB Fighting Draw / Swindle Mode**.
 
-Every search optimization and NNUE generation is validated head-to-head against its predecessor (`scripts/match.py`) and backed by an automated suite of **80 unit, perft, rules, tablebase, Lazy SMP, lazy-NNUE parity, and df-pn solver tests** across Linux, macOS, Windows, ASan+UBSan, and TSan.
+Every search optimization and NNUE generation is validated head-to-head against its predecessor with the paired-colour gauntlet (`scripts/strength_lab.py`) and backed by an automated suite of **80 unit, perft, rules, tablebase, Lazy SMP, lazy-NNUE parity, and df-pn solver tests** across Linux, macOS, Windows, ASan+UBSan, and TSan.
 
 > [!TIP]
 > **New here?** Click **[Launch Live Web Studio](https://rajathgadagkar.github.io/aegis-checkers/)** to play or solve endgames instantly in your browser, or jump to **[Quick Start](#quick-start)** to build the native binary in one command.
@@ -192,7 +192,7 @@ python3 scripts/strength_lab.py ./build-candidate/aegis-checkers ./build-incumbe
 
 Use `--nodes 50000` instead of `--movetime-ms 100` for node-limited experiments. Each opening is played twice with colours reversed. The runner records every game, checks replayed positions through the machine-readable UCI `fen` command, handles no-legal-move losses, threefold repetition and the 80-quiet-ply draw rule, and writes JSONL game records plus a JSON summary. Engine response timeouts are treated as forfeits.
 
-The report includes the candidate's score and Elo estimate, plus a paired-opening 95% confidence interval and an approximate paired likelihood of superiority. These are screening statistics, not a substitute for larger gauntlets; increase the number of pairs before treating small Elo differences as meaningful.
+The report includes the candidate's score and Elo estimate, plus a paired-opening 95% confidence interval (Student-t for variable paired scores, Wilson fallback when observed pair variance is zero) and an approximate paired likelihood of superiority. These are screening statistics, not a substitute for larger gauntlets; increase the number of pairs before treating small Elo differences as meaningful.
 
 The legacy `scripts/match.py` and `scripts/pmatch.py` runners remain available for older workflows.
 
