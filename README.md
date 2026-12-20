@@ -181,16 +181,57 @@ Move generation is verified bit-for-bit on every CI run across Ubuntu, macOS, Wi
 
 ### Reproducible Paired-Colour Strength Lab
 
-Build two engine revisions in separate directories, then run the candidate as engine A and the incumbent as engine B:
+Build each engine revision in its own checkout, then run the candidate as engine A and the incumbent as engine B. Pass each checkout as its engine's working directory so relative NNUE and tablebase files are loaded from the matching revision:
 
 ```bash
-python3 scripts/strength_lab.py ./build-candidate/aegis-checkers ./build-incumbent/aegis-checkers \
+python3 scripts/strength_lab.py ./build-strength-lab/aegis-checkers ./build-strength-lab/aegis-checkers \
+  --cwd-a "$PWD" --cwd-b "$PWD/../aegis-checkers-v2.4.0" \
   --pairs 30 --movetime-ms 100 --seed 20261220 \
   --output results/v2.5-vs-v2.4.jsonl \
   --summary results/v2.5-vs-v2.4-summary.json
 ```
 
-Use `--nodes 50000` instead of `--movetime-ms 100` for node-limited experiments. Each opening is played twice with colours reversed. The runner records every game, checks replayed positions through the machine-readable UCI `fen` command, handles no-legal-move losses, threefold repetition and the 80-quiet-ply draw rule, and writes JSONL game records plus a JSON summary. Engine response timeouts are treated as forfeits.
+The first engine (candidate A) is also the referee and must implement the custom UCI `fen` command. The second engine may be an older UCI-compatible release without that command; its moves are replayed and validated by A. The log records each engine's UCI name/author, command, working directory and options. Use `--nodes 50000` instead of `--movetime-ms 100` for node-limited experiments. Each opening is played twice with colours reversed. The runner records every game, checks replayed positions through the referee's machine-readable UCI `fen` command, handles no-legal-move losses, threefold repetition and the 80-quiet-ply draw rule, and writes JSONL game records plus a JSON summary. Engine response timeouts are treated as forfeits.
+
+### Run and verify on macOS
+
+From the repository root on Apple Silicon (including M1) or Intel macOS:
+
+```bash
+git pull --ff-only origin main
+xcode-select -p >/dev/null 2>&1 || xcode-select --install
+# Install CMake only if it is not already available:
+brew install cmake
+cmake -S . -B build-strength-lab -DCMAKE_BUILD_TYPE=Release
+cmake --build build-strength-lab --parallel
+python3 -m unittest discover -s tests -p "test_*.py" -v
+ctest --test-dir build-strength-lab --output-on-failure
+```
+
+For a short end-to-end smoke test (same binary on both sides):
+
+```bash
+python3 scripts/strength_lab.py ./build-strength-lab/aegis-checkers ./build-strength-lab/aegis-checkers \
+  --cwd-a "$PWD" --cwd-b "$PWD" --pairs 1 --max-plies 8 --movetime-ms 5 \
+  --timeout 30 --output results/strength-lab-smoke.jsonl \
+  --summary results/strength-lab-smoke-summary.json
+```
+
+For a genuine comparison against the `v2.4.0` incumbent, create a separate worktree and build it too:
+
+```bash
+git fetch origin --tags
+git worktree add ../aegis-checkers-v2.4.0 v2.4.0
+cmake -S ../aegis-checkers-v2.4.0 -B ../aegis-checkers-v2.4.0/build-strength-lab -DCMAKE_BUILD_TYPE=Release
+cmake --build ../aegis-checkers-v2.4.0/build-strength-lab --parallel
+python3 scripts/strength_lab.py ./build-strength-lab/aegis-checkers ./build-strength-lab/aegis-checkers \
+  --cwd-a "$PWD" --cwd-b "$PWD/../aegis-checkers-v2.4.0" \
+  --pairs 30 --movetime-ms 100 --seed 20261220 \
+  --output results/main-vs-v2.4.0.jsonl \
+  --summary results/main-vs-v2.4.0-summary.json
+```
+
+The same relative binary path is intentional: `--cwd-a` and `--cwd-b` make it resolve inside each checkout, with that revision's own `networks/` and `tablebases/` assets. Start with 30 opening pairs (60 games); increase to 100+ pairs for a more stable estimate.
 
 The report includes the candidate's score and Elo estimate, plus a paired-opening 95% confidence interval (Student-t for variable paired scores, Wilson fallback when observed pair variance is zero) and an approximate paired likelihood of superiority. These are screening statistics, not a substitute for larger gauntlets; increase the number of pairs before treating small Elo differences as meaningful.
 
