@@ -159,6 +159,19 @@ def _t_critical_95(degrees_of_freedom: int) -> float:
     return values[degrees_of_freedom] if degrees_of_freedom < len(values) else 1.96
 
 
+def _wilson_interval(score: float, observations: int) -> tuple[float, float]:
+    # Bounded-score fallback when every paired opening has the same score and
+    # the empirical paired variance is zero (a Student-t interval would collapse).
+    z = 1.96
+    z2 = z * z
+    denom = 1.0 + z2 / observations
+    center = (score + z2 / (2.0 * observations)) / denom
+    half = z * math.sqrt(
+        score * (1.0 - score) / observations + z2 / (4.0 * observations * observations)
+    ) / denom
+    return max(0.0, center - half), min(1.0, center + half)
+
+
 def summarize(results: Sequence[GameResult]) -> Summary:
     wins = sum(result.result == 1.0 for result in results)
     draws = sum(result.result == 0.5 for result in results)
@@ -178,10 +191,13 @@ def summarize(results: Sequence[GameResult]) -> Summary:
     elo_ci: Optional[list[float]] = None
     paired_los: Optional[float] = None
     if pair_scores and sd is not None:
-        critical = _t_critical_95(len(pair_scores) - 1)
-        margin = critical * sd / math.sqrt(len(pair_scores))
-        low = max(0.0, mean_pair_score - margin)
-        high = min(1.0, mean_pair_score + margin)
+        if sd == 0.0:
+            low, high = _wilson_interval(mean_pair_score, len(pair_scores))
+        else:
+            critical = _t_critical_95(len(pair_scores) - 1)
+            margin = critical * sd / math.sqrt(len(pair_scores))
+            low = max(0.0, mean_pair_score - margin)
+            high = min(1.0, mean_pair_score + margin)
         score_ci = [low, high]
         epsilon = 1e-9
         elo_ci = [
