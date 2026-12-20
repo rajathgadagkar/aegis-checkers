@@ -525,6 +525,9 @@ def play_game(
     seen: dict[str, int] = {}
     referee = engine_a
 
+    applied, expected = referee.validate_position(moves)
+    if applied != expected:
+        raise EngineProtocolError("Referee could not validate the empty start position")
     current = referee.position_fen(moves)
     if current.side != expected_side(len(moves)):
         raise EngineProtocolError("Unexpected side to move at startpos")
@@ -536,9 +539,17 @@ def play_game(
         if not is_valid_pdn_move(move):
             raise StrengthLabError(f"Invalid built-in opening move: {move}")
         moves.append(move)
+        applied, expected = referee.validate_position(moves)
+        if applied != expected:
+            raise StrengthLabError(
+                f"Built-in opening is illegal at ply {len(moves)}: "
+                f"{moves}; referee applied {applied}/{expected} plies"
+            )
         current = referee.position_fen(moves)
         if current.side != expected_side(len(moves)):
-            raise EngineProtocolError(f"Built-in opening is illegal at ply {len(moves)}: {moves}")
+            raise EngineProtocolError(
+                f"Built-in opening has an inconsistent side at ply {len(moves)}: {moves}"
+            )
         seen[current.repetition_key] = seen.get(current.repetition_key, 0) + 1
 
     # Engine A is the referee and must support the custom "fen" command.
@@ -586,6 +597,13 @@ def play_game(
             )
 
         moves.append(move)
+        applied, expected = referee.validate_position(moves)
+        if applied != expected:
+            return _game_result(
+                pair, game, opening, a_is_black, 0.0 if a_to_move else 1.0,
+                len(moves) - 1, current.raw, f"illegal-move:{to_move.label}:{move}",
+                moves[:-1],
+            )
         next_state = referee.position_fen(moves)
         if next_state.side != expected_side(len(moves)):
             return _game_result(
@@ -617,8 +635,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("engine_b", help="incumbent engine command")
     parser.add_argument("--pairs", type=int, default=14, help="paired opening match sets; each plays both colours")
     parser.add_argument(
-        "--opening-suite", choices=sorted(OPENING_SUITES), default="baseline",
-        help="baseline (14) or extended (32) distinct two-ply openings",
+        "--opening-suite", choices=[*sorted(OPENING_SUITES), "book"], default="baseline",
+        help="baseline (14), extended (32), or all complete book prefixes",
+    )
+    parser.add_argument(
+        "--book-path", type=Path, default=Path("src/book.cpp"),
+        help="book source for --opening-suite book (default: src/book.cpp)",
     )
     parser.add_argument("--seed", type=int, default=20261220, help="opening-order seed")
     search = parser.add_mutually_exclusive_group()
@@ -678,7 +700,10 @@ def run(args: argparse.Namespace) -> Summary:
 
     options_a = options_with_defaults(args.opt_a)
     options_b = options_with_defaults(args.opt_b)
-    openings = scheduled_openings(args.pairs, args.seed, args.opening_suite)
+    openings = scheduled_openings(
+        args.pairs, args.seed, args.opening_suite,
+        args.book_path if args.opening_suite == "book" else None,
+    )
 
     output_path = Path(args.output)
     summary_path = Path(args.summary)
@@ -709,7 +734,11 @@ def run(args: argparse.Namespace) -> Summary:
                 "cwd_b": engine_b.cwd or str(Path.cwd().resolve()),
                 "options_a": options_a, "options_b": options_b, "pairs": args.pairs,
                 "opening_suite": args.opening_suite,
-                "distinct_openings_available": len(OPENING_SUITES[args.opening_suite]),
+                "distinct_openings_available": (
+                    len({tuple(item) for item in openings})
+                    if args.opening_suite == "book"
+                    else len(OPENING_SUITES[args.opening_suite])
+                ),
                 "seed": args.seed,
                 "movetime_ms": args.movetime_ms if args.nodes is None else None,
                 "nodes": args.nodes, "max_plies": args.max_plies,
