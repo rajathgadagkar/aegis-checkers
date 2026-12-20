@@ -20,6 +20,9 @@ class FakeEngine:
         self.wrong_side_after = wrong_side_after
         self.repeat_position = repeat_position
 
+    def validate_position(self, moves):
+        return len(moves), len(moves)
+
     def new_game(self):
         pass
 
@@ -93,7 +96,10 @@ class StrengthLabTests(unittest.TestCase):
             second = lab.scheduled_openings(5, 99, "book", book)
             self.assertEqual(first, second)
             self.assertEqual(len(first), 5)
-            self.assertEqual(len({tuple(x) for x in first}), 5)
+            self.assertEqual(len({tuple(x) for x in first}), 4)
+            counts = [sum(tuple(x) == key for x in first)
+                      for key in {tuple(x) for x in first}]
+            self.assertLessEqual(max(counts) - min(counts), 1)
 
     def test_fen_parser_ignores_quiet_counter_for_repetition_key(self):
         first = lab.parse_fen("B:W21,22,K23:B1,2,3:H12")
