@@ -78,8 +78,11 @@
       padding-bottom: 12px;
       border-bottom: 1px solid var(--border);
     }
-    .brand { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-    .brand h1 { margin: 0; font-size: 1.45rem; letter-spacing: -0.02em; }
+    .brand { display: flex; align-items: center; gap: 11px; flex-wrap: wrap; }
+    .brand-mark { width: 42px; height: 42px; object-fit: contain; filter: drop-shadow(0 3px 8px rgba(217,170,80,.18)); }
+    .brand-lockup { display: flex; flex-direction: column; gap: 1px; }
+    .brand h1 { margin: 0; font-size: 1.42rem; letter-spacing: -0.035em; background: linear-gradient(110deg, #fff2cf 8%, #e0b45f 58%, #b77d2e 100%); -webkit-background-clip: text; background-clip: text; color: transparent; }
+    .brand-subtitle { color: #a99472; font-size: .58rem; font-weight: 700; letter-spacing: .19em; }
     .badge {
       font-size: 0.72rem;
       font-weight: 600;
@@ -474,7 +477,11 @@
 <body>
   <header>
     <div class="brand">
-      <h1>AegisCheckers</h1>
+      <img class="brand-mark" src="assets/aegischeckers-mark.svg" alt="" width="42" height="42" />
+      <div class="brand-lockup">
+        <h1>AegisCheckers</h1>
+        <span class="brand-subtitle">ENGLISH DRAUGHTS ENGINE</span>
+      </div>
       <span class="badge" id="verBadge">v1.0.0</span>
       <span class="badge" id="engineBadge">Loading WASM...</span>
     </div>
