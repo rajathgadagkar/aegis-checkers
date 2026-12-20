@@ -370,6 +370,18 @@ def play_game(
                 len(moves), current.raw, "no-legal-move", moves,
             )
 
+        # Confirm the player has a legal move before claiming a draw at this node.
+        if current.quiet_plies >= 80:
+            return _game_result(
+                pair, game, opening, a_is_black, 0.5, len(moves), current.raw,
+                "forty-move-rule", moves,
+            )
+        if current.quiet_plies >= 4 and seen.get(current.repetition_key, 0) >= 3:
+            return _game_result(
+                pair, game, opening, a_is_black, 0.5, len(moves), current.raw,
+                "threefold-repetition", moves,
+            )
+
         moves.append(move)
         next_state = referee.position_fen(moves)
         if next_state.side != expected_side(len(moves)):
@@ -381,17 +393,6 @@ def play_game(
 
         current = next_state
         seen[current.repetition_key] = seen.get(current.repetition_key, 0) + 1
-        if current.quiet_plies >= 80:
-            return _game_result(
-                pair, game, opening, a_is_black, 0.5, len(moves), current.raw,
-                "forty-move-rule", moves,
-            )
-        if current.quiet_plies >= 4 and seen[current.repetition_key] >= 3:
-            return _game_result(
-                pair, game, opening, a_is_black, 0.5, len(moves), current.raw,
-                "threefold-repetition", moves,
-            )
-
     return _game_result(
         pair, game, opening, a_is_black, 0.5, len(moves), current.raw,
         "max-plies-adjudication", moves,
