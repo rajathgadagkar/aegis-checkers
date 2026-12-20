@@ -104,7 +104,8 @@ class StrengthLabTests(unittest.TestCase):
     def test_small_sample_interval_uses_student_t(self):
         self.assertAlmostEqual(lab._t_critical_95(1), 12.706, places=3)
         self.assertAlmostEqual(lab._t_critical_95(29), 2.045, places=3)
-        self.assertAlmostEqual(lab._t_critical_95(30), 1.96, places=2)
+        self.assertAlmostEqual(lab._t_critical_95(30), 2.042, places=3)
+        self.assertAlmostEqual(lab._t_critical_95(31), 1.96, places=2)
 
     def test_no_legal_move_result_is_from_candidate_perspective(self):
         a = FakeEngine("A", move="none")
