@@ -231,6 +231,7 @@ class EngineProcess:
         self.cwd = str(Path(cwd).resolve()) if cwd is not None else None
         self.engine_name: Optional[str] = None
         self.engine_author: Optional[str] = None
+        self.startup_info: list[str] = []
         self._lines: queue.Queue[Optional[str]] = queue.Queue()
         self._write_lock = threading.Lock()
         try:
@@ -272,6 +273,8 @@ class EngineProcess:
                 self.engine_name = line[len("id name "):].strip()
             elif line.startswith("id author "):
                 self.engine_author = line[len("id author "):].strip()
+            elif line.startswith("info string "):
+                self.startup_info.append(line[len("info string "):].strip())
             return line == "uciok"
 
         self._read_until(capture_identity, self.timeout, "uciok")
@@ -484,6 +487,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--timeout", type=float, default=30.0, help="engine response timeout in seconds")
     parser.add_argument("--cwd-a", help="working directory for engine A (loads its relative NNUE/tablebase files)")
     parser.add_argument("--cwd-b", help="working directory for engine B (loads its relative NNUE/tablebase files)")
+    parser.add_argument("--label-a", help="human-readable candidate revision label recorded in metadata")
+    parser.add_argument("--label-b", help="human-readable incumbent revision label recorded in metadata")
     parser.add_argument("--max-plies", type=int, default=200, help="maximum total plies before draw")
     parser.add_argument("--opt-a", action="append", default=None, metavar="NAME=VALUE")
     parser.add_argument("--opt-b", action="append", default=None, metavar="NAME=VALUE")
@@ -550,8 +555,12 @@ def run(args: argparse.Namespace) -> Summary:
                 "type": "metadata", "engine_a": command_a, "engine_b": command_b,
                 "engine_a_id_name": engine_a.engine_name,
                 "engine_a_id_author": engine_a.engine_author,
+                "engine_a_startup_info": engine_a.startup_info,
                 "engine_b_id_name": engine_b.engine_name,
                 "engine_b_id_author": engine_b.engine_author,
+                "engine_b_startup_info": engine_b.startup_info,
+                "label_a": args.label_a or engine_a.engine_name,
+                "label_b": args.label_b or engine_b.engine_name,
                 "cwd_a": engine_a.cwd or str(Path.cwd().resolve()),
                 "cwd_b": engine_b.cwd or str(Path.cwd().resolve()),
                 "options_a": options_a, "options_b": options_b, "pairs": args.pairs,
