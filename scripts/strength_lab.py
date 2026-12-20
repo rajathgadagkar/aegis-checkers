@@ -232,6 +232,7 @@ class EngineProcess:
         self.engine_name: Optional[str] = None
         self.engine_author: Optional[str] = None
         self.startup_info: list[str] = []
+        self._closed = False
         self._lines: queue.Queue[Optional[str]] = queue.Queue()
         self._write_lock = threading.Lock()
         try:
@@ -264,6 +265,9 @@ class EngineProcess:
         try:
             for line in self.proc.stdout:
                 self._lines.put(line.rstrip("\r\n"))
+        except (OSError, ValueError):
+            # close() may need to close stdout to unblock a stuck reader.
+            pass
         finally:
             self._lines.put(None)
 
@@ -343,23 +347,51 @@ class EngineProcess:
         return move
 
     def close(self) -> None:
-        if not hasattr(self, "proc"):
+        """Stop the child process and close every pipe; safe to call repeatedly."""
+        if not hasattr(self, "proc") or self._closed:
             return
-        if self.proc.poll() is None:
-            try:
-                assert self.proc.stdin is not None
-                with self._write_lock:
-                    self.proc.stdin.write("quit\n")
-                    self.proc.stdin.flush()
-                self.proc.wait(timeout=2.0)
-            except Exception:
-                self.proc.kill()
+        self._closed = True
+
+        try:
+            if self.proc.poll() is None:
+                try:
+                    if self.proc.stdin is not None and not self.proc.stdin.closed:
+                        with self._write_lock:
+                            self.proc.stdin.write("quit\n")
+                            self.proc.stdin.flush()
+                except (BrokenPipeError, OSError, ValueError):
+                    pass
+
                 try:
                     self.proc.wait(timeout=2.0)
                 except subprocess.TimeoutExpired:
+                    self.proc.kill()
+                    try:
+                        self.proc.wait(timeout=2.0)
+                    except subprocess.TimeoutExpired:
+                        pass
+        finally:
+            if self.proc.stdin is not None and not self.proc.stdin.closed:
+                try:
+                    self.proc.stdin.close()
+                except OSError:
                     pass
-        if hasattr(self, "_reader") and self._reader.is_alive():
-            self._reader.join(timeout=0.2)
+
+            if hasattr(self, "_reader"):
+                self._reader.join(timeout=2.0)
+                if self._reader.is_alive() and self.proc.stdout is not None:
+                    # A misbehaving child can keep stdout open after quit.
+                    try:
+                        self.proc.stdout.close()
+                    except OSError:
+                        pass
+                    self._reader.join(timeout=2.0)
+
+            if self.proc.stdout is not None and not self.proc.stdout.closed:
+                try:
+                    self.proc.stdout.close()
+                except OSError:
+                    pass
 
 
 def _candidate_to_move(a_is_black: bool, side: str) -> bool:
