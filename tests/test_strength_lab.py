@@ -52,9 +52,9 @@ class StrengthLabTests(unittest.TestCase):
         self.assertLessEqual(max(counts.values()) - min(counts.values()), 1)
         self.assertEqual(len(counts), len(lab.BASELINE_OPENINGS))
         self.assertEqual(len(lab.BASELINE_OPENINGS), 14)
-        self.assertEqual(len(lab.EXTENDED_OPENINGS), 19)
-        self.assertEqual(len(lab.OPENING_SUITES["extended"]), 33)
-        self.assertEqual(len(set(map(tuple, extended))), 33)
+        self.assertEqual(len(lab.EXTENDED_OPENINGS), 18)
+        self.assertEqual(len(lab.OPENING_SUITES["extended"]), 32)
+        self.assertEqual(len(set(map(tuple, extended))), 32)
         self.assertEqual(len(extended), 50)
         self.assertLessEqual(
             max(extended.count(opening) for opening in lab.OPENING_SUITES["extended"])
