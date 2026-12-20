@@ -508,7 +508,7 @@ class EngineProcess:
 
 
 def validate_opening_suite(referee: EngineProcess, openings: Sequence[Sequence[str]]) -> int:
-    """Preflight every distinct scheduled opening before any tournament game."""
+    """Preflight every distinct opening and report all invalid lines together."""
     unique_openings = sorted({tuple(opening) for opening in openings})
     if not unique_openings:
         raise StrengthLabError("opening schedule is empty")
@@ -518,6 +518,7 @@ def validate_opening_suite(referee: EngineProcess, openings: Sequence[Sequence[s
     if applied != expected:
         raise EngineProtocolError("Referee could not validate the empty start position")
 
+    failures: list[str] = []
     for opening in unique_openings:
         moves: list[str] = []
         current = referee.position_fen(moves)
@@ -526,24 +527,35 @@ def validate_opening_suite(referee: EngineProcess, openings: Sequence[Sequence[s
 
         for ply, move in enumerate(opening, start=1):
             if not is_valid_pdn_move(move):
-                raise StrengthLabError(
-                    f"Invalid PDN notation in opening {list(opening)} at ply {ply}: {move}"
+                failures.append(
+                    f"invalid PDN notation: opening={list(opening)}, ply={ply}, move={move}"
                 )
+                break
+
             moves.append(move)
             applied, expected = referee.validate_position(moves)
             if applied != expected:
                 legal_position = referee.position_fen(moves[:applied])
                 legal_moves = referee.legal_moves()
-                raise StrengthLabError(
-                    f"Illegal book/curated opening {list(opening)} at ply {ply}: "
-                    f"referee applied {applied}/{expected} moves; "
-                    f"position={legal_position.raw}; legal_moves={legal_moves}"
+                failures.append(
+                    f"illegal opening={list(opening)}, ply={ply}, "
+                    f"applied={applied}/{expected}, position={legal_position.raw}, "
+                    f"legal_moves={legal_moves}"
                 )
+                break
+
             current = referee.position_fen(moves)
             if current.side != expected_side(len(moves)):
                 raise EngineProtocolError(
                     f"Opening {list(opening)} has inconsistent side-to-move after ply {ply}"
                 )
+
+    if failures:
+        details = "\n".join(f"  - {failure}" for failure in failures)
+        raise StrengthLabError(
+            f"Opening preflight found {len(failures)} invalid prefix(es) "
+            f"among {len(unique_openings)} distinct openings:\n{details}"
+        )
 
     return len(unique_openings)
 
