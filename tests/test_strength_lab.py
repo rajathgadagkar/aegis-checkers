@@ -13,14 +13,17 @@ import strength_lab as lab
 
 
 class FakeEngine:
-    def __init__(self, label, move="none", quiet_plies=0, wrong_side_after=None, repeat_position=False):
+    def __init__(self, label, move="none", quiet_plies=0, wrong_side_after=None, repeat_position=False, invalid_at=None):
         self.label = label
         self.move = move
         self.quiet_plies = quiet_plies
         self.wrong_side_after = wrong_side_after
         self.repeat_position = repeat_position
+        self.invalid_at = invalid_at
 
     def validate_position(self, moves):
+        if self.invalid_at is not None and len(moves) >= self.invalid_at:
+            return self.invalid_at - 1, len(moves)
         return len(moves), len(moves)
 
     def new_game(self):
@@ -100,6 +103,18 @@ class StrengthLabTests(unittest.TestCase):
             counts = [sum(tuple(x) == key for x in first)
                       for key in {tuple(x) for x in first}]
             self.assertLessEqual(max(counts) - min(counts), 1)
+
+    def test_opening_suite_preflight_checks_every_distinct_prefix(self):
+        referee = FakeEngine("A")
+        count = lab.validate_opening_suite(
+            referee,
+            [["11-15", "23-19"], ["11-15", "23-19"], ["9-14", "22-18"]],
+        )
+        self.assertEqual(count, 2)
+
+        rejecting_referee = FakeEngine("A", invalid_at=2)
+        with self.assertRaisesRegex(lab.StrengthLabError, "Illegal book/curated opening"):
+            lab.validate_opening_suite(rejecting_referee, [["11-15", "22-18"]])
 
     def test_fen_parser_ignores_quiet_counter_for_repetition_key(self):
         first = lab.parse_fen("B:W21,22,K23:B1,2,3:H12")
