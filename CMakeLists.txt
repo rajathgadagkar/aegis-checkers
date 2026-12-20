@@ -65,6 +65,9 @@ target_link_libraries(aegis-checkers PRIVATE aegis_core)
 add_executable(aegis-tbgen tools/tb_gen.cpp)
 target_link_libraries(aegis-tbgen PRIVATE aegis_core)
 
+add_executable(aegis-nnue-trainer tools/nnue_trainer.cpp)
+target_link_libraries(aegis-nnue-trainer PRIVATE aegis_core)
+
 enable_testing()
 add_executable(aegis-tests tests/test_engine.cpp)
 target_link_libraries(aegis-tests PRIVATE aegis_core)
