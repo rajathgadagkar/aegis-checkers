@@ -1,0 +1,142 @@
+import math
+import sys
+import tempfile
+import textwrap
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import strength_lab as lab
+
+
+class FakeEngine:
+    def __init__(self, label, move="none", quiet_plies=0, wrong_side_after=None):
+        self.label = label
+        self.move = move
+        self.quiet_plies = quiet_plies
+        self.wrong_side_after = wrong_side_after
+
+    def new_game(self):
+        pass
+
+    def position_fen(self, moves):
+        side = lab.expected_side(len(moves))
+        if self.wrong_side_after == len(moves):
+            side = "B" if side == "W" else "W"
+        quiet = f":H{self.quiet_plies}" if self.quiet_plies else ""
+        return lab.parse_fen(f"{side}:W21,22,23:B1,2,3{quiet}")
+
+    def bestmove(self, moves, movetime_ms, nodes):
+        return self.move
+
+
+class StrengthLabTests(unittest.TestCase):
+    def test_opening_schedule_is_reproducible(self):
+        first = lab.scheduled_openings(20, 1234)
+        second = lab.scheduled_openings(20, 1234)
+        other = lab.scheduled_openings(20, 5678)
+        self.assertEqual(first, second)
+        self.assertNotEqual(first, other)
+        self.assertEqual(len(first), 20)
+
+    def test_fen_parser_ignores_quiet_counter_for_repetition_key(self):
+        first = lab.parse_fen("B:W21,22,K23:B1,2,3:H12")
+        second = lab.parse_fen("B:W21,22,K23:B1,2,3:H14")
+        self.assertEqual(first.side, "B")
+        self.assertEqual(first.quiet_plies, 12)
+        self.assertEqual(first.repetition_key, second.repetition_key)
+
+    def test_fen_parser_rejects_invalid_side(self):
+        with self.assertRaises(lab.EngineProtocolError):
+            lab.parse_fen("X:W21:B1")
+
+    def test_side_alternates_after_each_ply(self):
+        self.assertEqual([lab.expected_side(i) for i in range(4)], ["B", "W", "B", "W"])
+
+    def test_move_notation_validation(self):
+        self.assertTrue(lab.MOVE_RE.fullmatch("11-15"))
+        self.assertTrue(lab.MOVE_RE.fullmatch("11x18x25"))
+        self.assertFalse(lab.MOVE_RE.fullmatch("11-"))
+        self.assertFalse(lab.MOVE_RE.fullmatch("33-40"))
+
+    def test_score_to_elo(self):
+        self.assertAlmostEqual(lab.score_to_elo(0.5), 0.0)
+        self.assertGreater(lab.score_to_elo(0.6), 0.0)
+        self.assertLess(lab.score_to_elo(0.4), 0.0)
+        self.assertTrue(math.isinf(lab.score_to_elo(1.0)))
+
+    def test_summary_uses_paired_opening_units(self):
+        results = [
+            lab.GameResult(1, 1, [], "black", 1.0, "win", 90, "", "no-legal-move", []),
+            lab.GameResult(1, 2, [], "white", 0.5, "draw", 100, "", "rule40", []),
+            lab.GameResult(2, 3, [], "black", 0.0, "loss", 110, "", "no-legal-move", []),
+            lab.GameResult(2, 4, [], "white", 0.5, "draw", 100, "", "rule40", []),
+        ]
+        summary = lab.summarize(results)
+        self.assertEqual((summary.wins, summary.draws, summary.losses), (1, 2, 1))
+        self.assertEqual(summary.games, 4)
+        self.assertEqual(summary.pairs, 2)
+        self.assertAlmostEqual(summary.score, 0.5)
+        self.assertAlmostEqual(summary.elo, 0.0)
+        self.assertIsNotNone(summary.score_ci95)
+        self.assertIsNotNone(summary.elo_ci95)
+
+    def test_no_legal_move_result_is_from_candidate_perspective(self):
+        a = FakeEngine("A", move="none")
+        b = FakeEngine("B", move="none")
+        result = lab.play_game(a, b, [], True, 1, 1, 100, None, 200)
+        self.assertEqual(result.result, 0.0)
+        self.assertEqual(result.termination, "no-legal-move")
+
+        result_white = lab.play_game(a, b, [], False, 1, 2, 100, None, 200)
+        self.assertEqual(result_white.result, 1.0)
+
+    def test_forty_move_draw_is_adjudicated_before_playing_an_extra_move(self):
+        a = FakeEngine("A", move="11-15", quiet_plies=80)
+        b = FakeEngine("B", move="11-15", quiet_plies=80)
+        result = lab.play_game(a, b, [], True, 1, 1, 100, None, 200)
+        self.assertEqual(result.result, 0.5)
+        self.assertEqual(result.termination, "forty-move-rule")
+        self.assertEqual(result.plies, 0)
+
+    def test_invalid_move_is_a_loss_for_the_mover(self):
+        a = FakeEngine("A", move="11-15", wrong_side_after=1)
+        b = FakeEngine("B", move="11-15")
+        result = lab.play_game(a, b, [], True, 1, 1, 100, None, 200)
+        self.assertEqual(result.result, 0.0)
+        self.assertTrue(result.termination.startswith("illegal-move:A:"))
+
+    def test_engine_process_handshake_fen_and_bestmove(self):
+        with tempfile.TemporaryDirectory() as directory:
+            stub = Path(directory) / "fake_engine.py"
+            stub.write_text(textwrap.dedent(
+                """
+                import sys
+                for raw in sys.stdin:
+                    command = raw.strip()
+                    if command == "uci":
+                        print("id name FakeCheckers", flush=True)
+                        print("uciok", flush=True)
+                    elif command == "isready":
+                        print("readyok", flush=True)
+                    elif command == "fen":
+                        print("fen B:W21,22,23:B1,2,3", flush=True)
+                    elif command.startswith("go "):
+                        print("bestmove 11-15", flush=True)
+                    elif command == "quit":
+                        break
+                """
+            ), encoding="utf-8")
+            engine = lab.EngineProcess([sys.executable, str(stub)], [], 2.0, "fake")
+            try:
+                state = engine.position_fen([])
+                self.assertEqual(state.side, "B")
+                self.assertEqual(engine.bestmove([], 10, None), "11-15")
+            finally:
+                engine.close()
+
+
+if __name__ == "__main__":
+    unittest.main()
