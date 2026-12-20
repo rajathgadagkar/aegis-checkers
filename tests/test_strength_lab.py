@@ -1,3 +1,4 @@
+import json
 import math
 import sys
 import tempfile
@@ -85,6 +86,23 @@ class StrengthLabTests(unittest.TestCase):
         self.assertAlmostEqual(summary.elo, 0.0)
         self.assertIsNotNone(summary.score_ci95)
         self.assertIsNotNone(summary.elo_ci95)
+
+    def test_extreme_score_summary_is_strict_json(self):
+        results = [
+            lab.GameResult(1, 1, [], "black", 1.0, "win", 20, "", "no-legal-move", []),
+            lab.GameResult(1, 2, [], "white", 1.0, "win", 20, "", "no-legal-move", []),
+            lab.GameResult(2, 3, [], "black", 1.0, "win", 20, "", "no-legal-move", []),
+            lab.GameResult(2, 4, [], "white", 1.0, "win", 20, "", "no-legal-move", []),
+        ]
+        payload = lab.summarize(results).to_dict()
+        self.assertIsNone(payload["elo"])
+        self.assertIn("unbounded", payload["elo_note"])
+        json.dumps(payload, allow_nan=False)
+
+    def test_small_sample_interval_uses_student_t(self):
+        self.assertAlmostEqual(lab._t_critical_95(1), 12.706, places=3)
+        self.assertAlmostEqual(lab._t_critical_95(29), 2.045, places=3)
+        self.assertAlmostEqual(lab._t_critical_95(30), 1.96, places=2)
 
     def test_no_legal_move_result_is_from_candidate_perspective(self):
         a = FakeEngine("A", move="none")
