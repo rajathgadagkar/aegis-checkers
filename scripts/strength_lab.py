@@ -86,7 +86,11 @@ class Summary:
     paired_los: Optional[float]
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        payload = asdict(self)
+        if not math.isfinite(self.elo):
+            payload["elo"] = None
+            payload["elo_note"] = "unbounded: all games were wins" if self.elo > 0 else "unbounded: all games were losses"
+        return payload
 
 
 def parse_fen(fen: str) -> FenState:
@@ -142,6 +146,19 @@ def _normal_cdf(value: float) -> float:
     return 0.5 * (1.0 + math.erf(value / math.sqrt(2.0)))
 
 
+def _t_critical_95(degrees_of_freedom: int) -> float:
+    # Two-sided 95% Student-t critical values for small paired samples.
+    values = [
+        0.0, 12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365,
+        2.306, 2.262, 2.228, 2.201, 2.179, 2.160, 2.145, 2.131,
+        2.120, 2.110, 2.101, 2.093, 2.086, 2.080, 2.074, 2.069,
+        2.064, 2.060, 2.056, 2.052, 2.048, 2.045, 2.042,
+    ]
+    if degrees_of_freedom < 1:
+        raise ValueError("degrees of freedom must be positive")
+    return values[degrees_of_freedom] if degrees_of_freedom < len(values) else 1.96
+
+
 def summarize(results: Sequence[GameResult]) -> Summary:
     wins = sum(result.result == 1.0 for result in results)
     draws = sum(result.result == 0.5 for result in results)
@@ -161,7 +178,8 @@ def summarize(results: Sequence[GameResult]) -> Summary:
     elo_ci: Optional[list[float]] = None
     paired_los: Optional[float] = None
     if pair_scores and sd is not None:
-        margin = 1.96 * sd / math.sqrt(len(pair_scores))
+        critical = _t_critical_95(len(pair_scores) - 1)
+        margin = critical * sd / math.sqrt(len(pair_scores))
         low = max(0.0, mean_pair_score - margin)
         high = min(1.0, mean_pair_score + margin)
         score_ci = [low, high]
