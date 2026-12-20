@@ -684,7 +684,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--validate-openings-only", action="store_true",
         help="validate the entire selected suite with engine A and exit without playing games",
-    )    parser.add_argument("--seed", type=int, default=20261220, help="opening-order seed")
+    )
+    parser.add_argument("--seed", type=int, default=20261220, help="opening-order seed")
     search = parser.add_mutually_exclusive_group()
     search.add_argument("--movetime-ms", type=int, default=100, help="time per move (default: 100 ms)")
     search.add_argument("--nodes", type=int, help="node budget per move")
