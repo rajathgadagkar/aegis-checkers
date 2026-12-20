@@ -498,6 +498,44 @@ class EngineProcess:
                     pass
 
 
+def validate_opening_suite(referee: EngineProcess, openings: Sequence[Sequence[str]]) -> int:
+    """Preflight every distinct scheduled opening before any tournament game."""
+    unique_openings = sorted({tuple(opening) for opening in openings})
+    if not unique_openings:
+        raise StrengthLabError("opening schedule is empty")
+
+    referee.new_game()
+    applied, expected = referee.validate_position([])
+    if applied != expected:
+        raise EngineProtocolError("Referee could not validate the empty start position")
+
+    for opening in unique_openings:
+        moves: list[str] = []
+        current = referee.position_fen(moves)
+        if current.side != expected_side(0):
+            raise EngineProtocolError("Unexpected side to move at startpos")
+
+        for ply, move in enumerate(opening, start=1):
+            if not is_valid_pdn_move(move):
+                raise StrengthLabError(
+                    f"Invalid PDN notation in opening {list(opening)} at ply {ply}: {move}"
+                )
+            moves.append(move)
+            applied, expected = referee.validate_position(moves)
+            if applied != expected:
+                raise StrengthLabError(
+                    f"Illegal book/curated opening {list(opening)} at ply {ply}: "
+                    f"referee applied {applied}/{expected} moves"
+                )
+            current = referee.position_fen(moves)
+            if current.side != expected_side(len(moves)):
+                raise EngineProtocolError(
+                    f"Opening {list(opening)} has inconsistent side-to-move after ply {ply}"
+                )
+
+    return len(unique_openings)
+
+
 def _candidate_to_move(a_is_black: bool, side: str) -> bool:
     return (side == "B") == a_is_black
 
@@ -719,6 +757,7 @@ def run(args: argparse.Namespace) -> Summary:
 
     results: list[GameResult] = []
     try:
+        validated_openings = validate_opening_suite(engine_a, openings)
         with output_path.open("w", encoding="utf-8") as stream:
             metadata = {
                 "type": "metadata", "engine_a": command_a, "engine_b": command_b,
@@ -735,10 +774,11 @@ def run(args: argparse.Namespace) -> Summary:
                 "options_a": options_a, "options_b": options_b, "pairs": args.pairs,
                 "opening_suite": args.opening_suite,
                 "distinct_openings_available": (
-                    len({tuple(item) for item in openings})
+                    len(extract_book_openings(args.book_path))
                     if args.opening_suite == "book"
                     else len(OPENING_SUITES[args.opening_suite])
                 ),
+                "distinct_openings_scheduled": validated_openings,
                 "seed": args.seed,
                 "movetime_ms": args.movetime_ms if args.nodes is None else None,
                 "nodes": args.nodes, "max_plies": args.max_plies,
