@@ -3,7 +3,7 @@
 #include "bitboard.hpp"
 #include "types.hpp"
 
-#include <array>
+#include <vector>
 #include <cstdint>
 #include <string>
 
@@ -22,6 +22,7 @@ struct UndoState {
 
 class Board {
 public:
+    // Initial undo-history reserve. The backing vector grows for long games.
     static constexpr int MAX_HISTORY = 512;
 
     Board();
@@ -82,7 +83,7 @@ private:
     uint64_t man_hash_ = 0;
     uint64_t king_hash_ = 0;
 
-    std::array<UndoState, MAX_HISTORY> history_{};
+    std::vector<UndoState> history_;
     int history_len_ = 0;
 };
 
