@@ -10,6 +10,7 @@
 namespace checkers {
 
 Board::Board() {
+    history_.reserve(static_cast<size_t>(MAX_HISTORY + MAX_PLY));
     set_startpos();
 }
 
@@ -19,6 +20,7 @@ void Board::set_startpos() {
     kings_ = 0;
     side_ = BLACK;
     quiet_plies_ = 0;
+    history_.clear();
     history_len_ = 0;
     recompute_hashes();
 }
@@ -30,6 +32,7 @@ void Board::set_raw(Bitboard black_pieces, Bitboard white_pieces, Bitboard kings
     kings_ = kings_bb & (bp_ | wp_);
     side_ = side;
     quiet_plies_ = quiet_plies;
+    history_.clear();
     history_len_ = 0;
     recompute_hashes();
 }
@@ -156,6 +159,7 @@ bool Board::set_fen(const std::string& fen_raw) {
     kings_ = new_k;
     side_ = s;
     quiet_plies_ = std::max(0, new_quiet);
+    history_.clear();
     history_len_ = 0;
     recompute_hashes();
     return true;
@@ -220,11 +224,10 @@ std::string Board::to_ascii() const {
 }
 
 void Board::make_move(const Move& m) {
-    if (history_len_ < MAX_HISTORY) {
-        history_[history_len_++] = UndoState{
-            bp_, wp_, kings_, hash_, man_hash_, king_hash_, quiet_plies_, side_
-        };
-    }
+    history_.push_back(UndoState{
+        bp_, wp_, kings_, hash_, man_hash_, king_hash_, quiet_plies_, side_
+    });
+    history_len_ = static_cast<int>(history_.size());
 
     const Color us = side_;
     const Color them = ~side_;
@@ -293,8 +296,10 @@ void Board::make_move(const Move& m) {
 }
 
 void Board::unmake_move() {
-    if (history_len_ <= 0) return;
-    const UndoState& st = history_[--history_len_];
+    if (history_.empty()) return;
+    const UndoState st = history_.back();
+    history_.pop_back();
+    history_len_ = static_cast<int>(history_.size());
     bp_ = st.bp;
     wp_ = st.wp;
     kings_ = st.kings;
@@ -306,11 +311,10 @@ void Board::unmake_move() {
 }
 
 void Board::make_null_move() {
-    if (history_len_ < MAX_HISTORY) {
-        history_[history_len_++] = UndoState{
-            bp_, wp_, kings_, hash_, man_hash_, king_hash_, quiet_plies_, side_
-        };
-    }
+    history_.push_back(UndoState{
+        bp_, wp_, kings_, hash_, man_hash_, king_hash_, quiet_plies_, side_
+    });
+    history_len_ = static_cast<int>(history_.size());
     side_ = ~side_;
     hash_ ^= zobrist::SIDE_KEY;
     quiet_plies_ = 0;
