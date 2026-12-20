@@ -119,6 +119,9 @@ void UCIEngine::handle_command(const std::string& line) {
     } else if (cmd == "quit") {
         stop_search_thread();
         quit_ = true;
+    } else if (cmd == "fen") {
+        stop_search_thread();
+        println("fen " + board_.to_fen());
     } else if (cmd == "d") {
         println(board_.to_ascii());
         println("Static eval (HCE): " + std::to_string(eval::evaluate_hce(board_)) + " cp");
