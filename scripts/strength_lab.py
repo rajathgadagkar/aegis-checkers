@@ -680,7 +680,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--book-path", type=Path, default=Path("src/book.cpp"),
         help="book source for --opening-suite book (default: src/book.cpp)",
     )
-    parser.add_argument("--seed", type=int, default=20261220, help="opening-order seed")
+
+    parser.add_argument(
+        "--validate-openings-only", action="store_true",
+        help="validate the entire selected suite with engine A and exit without playing games",
+    )    parser.add_argument("--seed", type=int, default=20261220, help="opening-order seed")
     search = parser.add_mutually_exclusive_group()
     search.add_argument("--movetime-ms", type=int, default=100, help="time per move (default: 100 ms)")
     search.add_argument("--nodes", type=int, help="node budget per move")
@@ -738,10 +742,17 @@ def run(args: argparse.Namespace) -> Summary:
 
     options_a = options_with_defaults(args.opt_a)
     options_b = options_with_defaults(args.opt_b)
-    openings = scheduled_openings(
-        args.pairs, args.seed, args.opening_suite,
-        args.book_path if args.opening_suite == "book" else None,
-    )
+    if args.validate_openings_only:
+        openings = (
+            extract_book_openings(args.book_path)
+            if args.opening_suite == "book"
+            else [opening[:] for opening in OPENING_SUITES[args.opening_suite]]
+        )
+    else:
+        openings = scheduled_openings(
+            args.pairs, args.seed, args.opening_suite,
+            args.book_path if args.opening_suite == "book" else None,
+        )
 
     output_path = Path(args.output)
     summary_path = Path(args.summary)
@@ -758,6 +769,14 @@ def run(args: argparse.Namespace) -> Summary:
     results: list[GameResult] = []
     try:
         validated_openings = validate_opening_suite(engine_a, openings)
+        if args.validate_openings_only:
+            print(
+                f"Validated {validated_openings} distinct {args.opening_suite} "
+                f"opening prefixes with {engine_a.engine_name or 'engine A'}.",
+                flush=True,
+            )
+            return None
+
         with output_path.open("w", encoding="utf-8") as stream:
             metadata = {
                 "type": "metadata", "engine_a": command_a, "engine_b": command_b,
