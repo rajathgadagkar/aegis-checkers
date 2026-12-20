@@ -97,6 +97,8 @@ class StrengthLabTests(unittest.TestCase):
         payload = lab.summarize(results).to_dict()
         self.assertIsNone(payload["elo"])
         self.assertIn("unbounded", payload["elo_note"])
+        self.assertLess(payload["score_ci95"][0], 1.0)
+        self.assertAlmostEqual(payload["score_ci95"][1], 1.0)
         json.dumps(payload, allow_nan=False)
 
     def test_small_sample_interval_uses_student_t(self):
