@@ -64,6 +64,37 @@ class StrengthLabTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             lab.scheduled_openings(1, 1, "missing")
 
+    def test_book_prefix_extraction_deduplicates_and_keeps_complete_pairs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            book = Path(directory) / "book.cpp"
+            book.write_text(
+                'add_line("A", "11-15 23-19 8-11 22-17", 100);\n'
+                'add_line("B", "11-15 23-19 9-13 17-14", 90);\n'
+                'add_line("C", "9-14 22-18", 90);\n',
+                encoding="utf-8",
+            )
+            openings = lab.extract_book_openings(book)
+            self.assertEqual(openings, [
+                ["11-15", "23-19"],
+                ["11-15", "23-19", "8-11", "22-17"],
+                ["11-15", "23-19", "9-13", "17-14"],
+                ["9-14", "22-18"],
+            ])
+
+    def test_book_suite_schedule_is_reproducible(self):
+        with tempfile.TemporaryDirectory() as directory:
+            book = Path(directory) / "book.cpp"
+            book.write_text(
+                'add_line("A", "11-15 23-19 8-11 22-17", 100);\n'
+                'add_line("B", "9-14 22-18 5-9 25-22", 90);\n',
+                encoding="utf-8",
+            )
+            first = lab.scheduled_openings(5, 99, "book", book)
+            second = lab.scheduled_openings(5, 99, "book", book)
+            self.assertEqual(first, second)
+            self.assertEqual(len(first), 5)
+            self.assertEqual(len({tuple(x) for x in first}), 5)
+
     def test_fen_parser_ignores_quiet_counter_for_repetition_key(self):
         first = lab.parse_fen("B:W21,22,K23:B1,2,3:H12")
         second = lab.parse_fen("B:W21,22,K23:B1,2,3:H14")
@@ -222,6 +253,8 @@ class StrengthLabTests(unittest.TestCase):
                         print("readyok", flush=True)
                     elif command == "fen":
                         print("fen B:W21,22,23:B1,2,3", flush=True)
+                    elif command == "validate":
+                        print("validation 0 0", flush=True)
                     elif command.startswith("go "):
                         print("bestmove 11-15", flush=True)
                     elif command == "quit":
@@ -235,6 +268,7 @@ class StrengthLabTests(unittest.TestCase):
                 self.assertIn("NNUE loaded: networks/test.nnue", engine.startup_info)
                 state = engine.position_fen([])
                 self.assertEqual(state.side, "B")
+                self.assertEqual(engine.validate_position([]), (0, 0))
                 self.assertEqual(engine.bestmove([], 10, None), "11-15")
             finally:
                 engine.close()
