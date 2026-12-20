@@ -82,6 +82,8 @@ public:
     SolverResult solve(Board& root, int max_depth = 40, int movetime_ms = 10000);
 
 private:
+    friend struct SearcherTestAccess;
+
     struct Worker {
         int id = 0;
         std::atomic<uint64_t> nodes{0};
