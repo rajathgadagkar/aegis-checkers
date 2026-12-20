@@ -72,6 +72,11 @@ int main(int argc, char** argv) {
         else if (a == "--init" && i + 1 < argc) init_net = argv[++i];
     }
 
+    if (num_games < 0 || search_depth < 1 || epochs < 1 || threads < 1) {
+        std::cerr << "Error: games must be non-negative; depth, epochs and threads must be positive.\n";
+        return 1;
+    }
+
     if (hidden_size != 128 && hidden_size != 256) hidden_size = 256;
 
     book::set_enabled(false);
@@ -89,13 +94,7 @@ int main(int argc, char** argv) {
               << " on " << threads << " threads (TB up to " << tb::max_pieces() << "-piece)...\n"
               << std::flush;
 
-    if (num_games < 0 || search_depth < 1 || epochs < 1 || threads < 1) {
-        std::cerr << "Error: games must be non-negative; depth, epochs and threads must be positive.\\n";
-        return 1;
-    }
-
     std::vector<std::vector<Sample>> samples_by_game(static_cast<size_t>(num_games));
-    std::vector<Sample> val_ds;
     std::atomic<int> games_done{0};
 
     auto gen_worker = [&]() {
@@ -160,7 +159,7 @@ int main(int argc, char** argv) {
                 }
 
                 if (!has_captures(b) && std::abs(r.score) < 2000) {
-                    Sample s;
+                    Sample s{};
                     s.bp = b.bp();
                     s.wp = b.wp();
                     s.kings = b.kings();
@@ -197,9 +196,9 @@ int main(int argc, char** argv) {
         dst.insert(dst.end(), game_samples.begin(), game_samples.end());
     }
 
-    std::cout << "Self-play master seed: " << seed << "\\n"
+    std::cout << "Self-play master seed: " << seed << "\n"
               << "Collected " << train_ds.size() << " train + " << val_ds.size()
-              << " val quiet positions in " << gen_ms << " ms.\\n" << std::flush;
+              << " val quiet positions in " << gen_ms << " ms.\n" << std::flush;
 
     // Persist freshly generated samples (append) so datasets can be built across runs
     if (!save_data.empty() && (!train_ds.empty() || !val_ds.empty())) {
