@@ -232,9 +232,20 @@ python3 scripts/strength_lab.py ./build-strength-lab/aegis-checkers ./build-stre
   --summary results/main-vs-v2.4.0-summary.json
 ```
 
-The same relative binary path is intentional: `--cwd-a` and `--cwd-b` make it resolve inside each checkout, with that revision's own `networks/` and `tablebases/` assets. Start with 30 paired match sets (60 games). The built-in suite currently has 14 distinct opening lines, so repeats are grouped together for statistical inference; increasing the pair count alone does not create more independent openings. Expand the verified opening suite before using larger tournament counts to narrow confidence intervals.
+The same relative binary path is intentional: `--cwd-a` and `--cwd-b` make it resolve inside each checkout, with that revision's own `networks/` and `tablebases/` assets. Start with 30 paired match sets (60 games). The default `baseline` suite contains 14 distinct opening lines. Use `--opening-suite extended` to select the 33-line suite (14 baseline + 19 additional two-ply ballot positions):
 
-The report includes the candidate's overall score and Elo estimate. Confidence intervals and the approximate likelihood of superiority are computed over **distinct opening lines**, not repeated match pairs, to avoid treating repeated openings as independent samples. Student-t is used for variable opening-group scores, with a Wilson fallback when observed opening-group variance is zero. The summary separately reports paired match sets and distinct opening groups. These are screening statistics, not a substitute for larger gauntlets; increase the number of pairs before treating small Elo differences as meaningful.
+```bash
+python3 scripts/strength_lab.py ./build-strength-lab/aegis-checkers ./build-strength-lab/aegis-checkers \
+  --cwd-a "$PWD" --cwd-b "$PWD/../aegis-checkers-v2.4.0" \
+  --label-a "main-$(git rev-parse --short HEAD)" --label-b "v2.4.0" \
+  --opening-suite extended --pairs 66 --movetime-ms 100 --seed 20261221 \
+  --output results/main-vs-v2.4.0-extended.jsonl \
+  --summary results/main-vs-v2.4.0-extended-summary.json
+```
+
+Every opening prefix is replayed by the current candidate referee before the tournament proceeds; an invalid prefix aborts the run rather than silently introducing a malformed starting position. The selected suite and available distinct-opening count are saved in the run metadata.
+
+The report includes the candidate's overall game score and Elo conversion. The opening-group confidence interval and approximate likelihood of superiority are exploratory diagnostics computed after grouping repeated match sets by distinct opening line. They are **not a calibrated engine Elo confidence interval** and should not be used as a release-strength claim; draw-heavy checkers results and a small curated opening sample require a larger, independently validated gauntlet.
 
 The legacy `scripts/match.py` and `scripts/pmatch.py` runners remain available for older workflows.
 
