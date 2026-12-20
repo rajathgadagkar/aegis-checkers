@@ -26,6 +26,9 @@ class FakeEngine:
             return self.invalid_at - 1, len(moves)
         return len(moves), len(moves)
 
+    def legal_moves(self):
+        return ["11-15"]
+
     def new_game(self):
         pass
 
@@ -276,6 +279,8 @@ class StrengthLabTests(unittest.TestCase):
                         print("fen B:W21,22,23:B1,2,3", flush=True)
                     elif command == "validate":
                         print("validation 0 0", flush=True)
+                    elif command == "legalmoves":
+                        print("legalmoves 11-15", flush=True)
                     elif command.startswith("go "):
                         print("bestmove 11-15", flush=True)
                     elif command == "quit":
@@ -290,6 +295,7 @@ class StrengthLabTests(unittest.TestCase):
                 state = engine.position_fen([])
                 self.assertEqual(state.side, "B")
                 self.assertEqual(engine.validate_position([]), (0, 0))
+                self.assertEqual(engine.legal_moves(), ["11-15"])
                 self.assertEqual(engine.bestmove([], 10, None), "11-15")
             finally:
                 engine.close()
