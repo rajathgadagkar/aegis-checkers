@@ -141,6 +141,22 @@ class StrengthLabTests(unittest.TestCase):
         self.assertEqual(result.result, 0.0)
         self.assertEqual(result.termination, "no-legal-move")
 
+    def test_legacy_incumbent_does_not_need_custom_fen_command(self):
+        class LegacyEngine:
+            def new_game(self):
+                pass
+
+            def bestmove(self, moves, movetime_ms, nodes):
+                return "none"
+
+        # Engine A is the referee; B only needs the ordinary UCI move interface.
+        result = lab.play_game(
+            FakeEngine("A", move="11-15"), LegacyEngine(), [], False,
+            1, 1, 100, None, 200,
+        )
+        self.assertEqual(result.result, 1.0)
+        self.assertEqual(result.termination, "no-legal-move")
+
     def test_invalid_move_is_a_loss_for_the_mover(self):
         a = FakeEngine("A", move="11-15", wrong_side_after=1)
         b = FakeEngine("B", move="11-15")
@@ -153,11 +169,13 @@ class StrengthLabTests(unittest.TestCase):
             stub = Path(directory) / "fake_engine.py"
             stub.write_text(textwrap.dedent(
                 """
+                import os
                 import sys
                 for raw in sys.stdin:
                     command = raw.strip()
                     if command == "uci":
-                        print("id name FakeCheckers", flush=True)
+                        print("id name FakeCheckers " + os.getcwd(), flush=True)
+                        print("id author Aegis Test Suite", flush=True)
                         print("uciok", flush=True)
                     elif command == "isready":
                         print("readyok", flush=True)
@@ -169,8 +187,10 @@ class StrengthLabTests(unittest.TestCase):
                         break
                 """
             ), encoding="utf-8")
-            engine = lab.EngineProcess([sys.executable, str(stub)], [], 2.0, "fake")
+            engine = lab.EngineProcess([sys.executable, str(stub)], [], 2.0, "fake", cwd=directory)
             try:
+                self.assertIn(str(Path(directory).resolve()), engine.engine_name)
+                self.assertEqual(engine.engine_author, "Aegis Test Suite")
                 state = engine.position_fen([])
                 self.assertEqual(state.side, "B")
                 self.assertEqual(engine.bestmove([], 10, None), "11-15")
