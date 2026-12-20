@@ -1,8 +1,10 @@
 <div align="center">
 
-# 🔴 AegisCheckers
+<img src="docs/assets/aegischeckers-mark.svg" alt="AegisCheckers crowned obsidian checker emblem" width="176" />
 
-### A superhuman, from-scratch C++17 English Draughts engine, df-pn exact solver &amp; in-browser Studio
+# AegisCheckers
+
+### A high-performance, from-scratch C++17 English Draughts engine, exact endgame solver &amp; in-browser Studio
 
 `v2.4.0` &middot; `~+386 Elo vs HCE` &middot; `8.3M Exact TB` &middot; `df-pn Solver` &middot; `Pure C++17` &middot; `WASM SIMD128 Studio` &middot; `GPLv3`
 
@@ -10,11 +12,14 @@
 
 **[▶ Launch Live Web Studio](https://rajathgadagkar.github.io/aegis-checkers/)** &nbsp;&middot;&nbsp; **[Overview](#what-is-aegischeckers)** &nbsp;&middot;&nbsp; **[Highlights](#highlights-v240)** &nbsp;&middot;&nbsp; **[Quick Start](#quick-start)** &nbsp;&middot;&nbsp; **[Architecture](#engine-architecture)** &nbsp;&middot;&nbsp; **[Options](#engine-options)** &nbsp;&middot;&nbsp; **[Progression](#development-progression)**
 
+[![C++17](https://img.shields.io/badge/C%2B%2B-17-8b6b35?style=flat-square)](https://isocpp.org/)
+[![NNUE](https://img.shields.io/badge/NNUE-Gen_5-9b762f?style=flat-square)](#evaluation)
+[![WASM](https://img.shields.io/badge/WebAssembly-SIMD128-8b6b35?style=flat-square)](#quick-start)
+[![License: GPLv3](https://img.shields.io/badge/License-GPLv3-c49a4a?style=flat-square)](LICENSE)
+
 </div>
 
----
-
-## What is AegisCheckers?
+---## What is AegisCheckers?
 
 **AegisCheckers** is an independent, open-source **English Draughts (8&times;8 American Checkers)** engine and exact endgame solver written completely from scratch in modern **C++17** &mdash; with zero external libraries or third-party engine code. Engineered for maximum playing strength, speed, and mathematical endgame exactness, it is designed to be fast, self-contained, and easy for anyone to play, study, or build on.
 
