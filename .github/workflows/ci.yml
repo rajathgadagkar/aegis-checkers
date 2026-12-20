@@ -45,6 +45,7 @@ jobs:
             BIN=./build/aegis-checkers
           fi
           "$BIN" bench 10
+          printf "uci\nposition startpos moves 11-15 23-19\nfen\nquit\n" | "$BIN" | grep "^fen " > /dev/null
           printf "uci\nisready\nposition startpos moves 11-15 23-19\ngo depth 8\nquit\n" | "$BIN" | grep "bestmove " > /dev/null
           {
             printf "uci\nsetoption name OwnBook value false\nposition startpos\ngo infinite\nisready\n"
