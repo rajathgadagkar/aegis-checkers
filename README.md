@@ -193,6 +193,16 @@ python3 scripts/strength_lab.py ./build-strength-lab/aegis-checkers ./build-stre
 
 The first engine (candidate A) is also the referee and must implement the diagnostic `fen` and `validate` commands. The validator reports how many replayed PDN moves were actually applied, so an illegal or unparsed move cannot pass merely because the side-to-move alternates. The second engine may be an older UCI-compatible release without these diagnostics; its moves are replayed and validated by A.
 
+Before a match, the runner preflights every distinct opening selected for that run. To check the **entire** book-derived suite without playing any games, run:
+
+```bash
+python3 scripts/strength_lab.py ./build-strength-lab/aegis-checkers ./build-strength-lab/aegis-checkers \
+  --cwd-a "$PWD" --cwd-b "$PWD" \
+  --opening-suite book --validate-openings-only
+```
+
+The book source currently contains 60 `add_line` definitions and yields 250 distinct complete even-ply prefixes before legality validation. The validation-only command checks all of them against the current candidate referee and exits on the first invalid sequence. CI runs this full integration check on Ubuntu, macOS, and Windows.
+
 Each opening is played twice with colours reversed. The runner records every game, checks every replayed move through the referee, handles no-legal-move losses, threefold repetition and the 80-quiet-ply draw rule, and writes JSONL game records plus a JSON summary. Engine response timeouts are treated as forfeits. Use `--nodes 50000` instead of `--movetime-ms 100` for node-limited experiments.
 
 The default `baseline` suite contains 14 curated two-ply lines. `--opening-suite extended` uses 32 curated two-ply lines. For broader opening diversity, `--opening-suite book` extracts every distinct even-ply prefix from the complete lines in `src/book.cpp`. The runner validates every selected book prefix through the candidate referee before the first game begins. It uses a seeded shuffle without replacement per round and logs the selected suite and the distinct-opening count:
