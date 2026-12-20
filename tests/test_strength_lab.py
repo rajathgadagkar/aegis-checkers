@@ -12,11 +12,12 @@ import strength_lab as lab
 
 
 class FakeEngine:
-    def __init__(self, label, move="none", quiet_plies=0, wrong_side_after=None):
+    def __init__(self, label, move="none", quiet_plies=0, wrong_side_after=None, repeat_position=False):
         self.label = label
         self.move = move
         self.quiet_plies = quiet_plies
         self.wrong_side_after = wrong_side_after
+        self.repeat_position = repeat_position
 
     def new_game(self):
         pass
@@ -26,6 +27,8 @@ class FakeEngine:
         if self.wrong_side_after == len(moves):
             side = "B" if side == "W" else "W"
         quiet = f":H{self.quiet_plies}" if self.quiet_plies else ""
+        if self.repeat_position:
+            return lab.parse_fen(f"{side}:W21,22,23:B1,2,3{quiet}")
         return lab.parse_fen(f"{side}:W21,22,23:B1,2,3{quiet}")
 
     def bestmove(self, moves, movetime_ms, nodes):
@@ -56,10 +59,10 @@ class StrengthLabTests(unittest.TestCase):
         self.assertEqual([lab.expected_side(i) for i in range(4)], ["B", "W", "B", "W"])
 
     def test_move_notation_validation(self):
-        self.assertTrue(lab.MOVE_RE.fullmatch("11-15"))
-        self.assertTrue(lab.MOVE_RE.fullmatch("11x18x25"))
-        self.assertFalse(lab.MOVE_RE.fullmatch("11-"))
-        self.assertFalse(lab.MOVE_RE.fullmatch("33-40"))
+        self.assertTrue(lab.is_valid_pdn_move("11-15"))
+        self.assertTrue(lab.is_valid_pdn_move("11x18x25"))
+        self.assertFalse(lab.is_valid_pdn_move("11-"))
+        self.assertFalse(lab.is_valid_pdn_move("33-40"))
 
     def test_score_to_elo(self):
         self.assertAlmostEqual(lab.score_to_elo(0.5), 0.0)
@@ -100,6 +103,22 @@ class StrengthLabTests(unittest.TestCase):
         self.assertEqual(result.result, 0.5)
         self.assertEqual(result.termination, "forty-move-rule")
         self.assertEqual(result.plies, 0)
+
+    def test_threefold_repetition_is_adjudicated(self):
+        a = FakeEngine("A", move="11-15", quiet_plies=4, repeat_position=True)
+        b = FakeEngine("B", move="11-15", quiet_plies=4, repeat_position=True)
+        opening = ["11-15", "22-18", "11-15", "22-18"]
+        result = lab.play_game(a, b, opening, True, 1, 1, 100, None, 200)
+        self.assertEqual(result.result, 0.5)
+        self.assertEqual(result.termination, "threefold-repetition")
+        self.assertEqual(result.plies, 4)
+
+    def test_no_legal_move_takes_precedence_over_draw_claim(self):
+        a = FakeEngine("A", move="none", quiet_plies=80)
+        b = FakeEngine("B", move="none", quiet_plies=80)
+        result = lab.play_game(a, b, [], True, 1, 1, 100, None, 200)
+        self.assertEqual(result.result, 0.0)
+        self.assertEqual(result.termination, "no-legal-move")
 
     def test_invalid_move_is_a_loss_for_the_mover(self):
         a = FakeEngine("A", move="11-15", wrong_side_after=1)
