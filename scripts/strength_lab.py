@@ -101,7 +101,7 @@ def parse_fen(fen: str) -> FenState:
 
 
 def is_valid_pdn_move(move: str) -> bool:
-    if not is_valid_pdn_move(move):
+    if not MOVE_RE.fullmatch(move):
         return False
     try:
         squares = [int(value) for value in re.split(r"[-x]", move)]
