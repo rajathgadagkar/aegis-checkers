@@ -4,18 +4,32 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>AegisCheckers — Play, Analysis &amp; Endgame Solver Studio</title>
-  <meta name="description" content="Play and analyze English Draughts (8x8 Checkers) against AegisCheckers, a zero-dependency C++17 WebAssembly engine with SIMD NNUE and exact 4-piece retrograde endgame tablebases." />
+  <meta name="description" content="Play and analyze English Draughts against AegisCheckers, a high-performance C++17 WebAssembly engine with SIMD NNUE, exact endgame tablebases and an in-browser studio." />
+  <meta name="theme-color" content="#090807" />
+  <meta name="color-scheme" content="dark" />
+  <link rel="icon" type="image/svg+xml" href="assets/aegischeckers-mark.svg" />
+  <link rel="apple-touch-icon" href="assets/aegischeckers-mark.svg" />
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="AegisCheckers — English Draughts Engine" />
+  <meta property="og:description" content="A high-performance C++17 checkers engine with NNUE, advanced search, exact endgames and a browser studio." />
+  <meta property="og:image" content="https://rajathgadagkar.github.io/aegis-checkers/assets/aegischeckers-social.svg" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="AegisCheckers — English Draughts Engine" />
+  <meta name="twitter:description" content="C++17 · NNUE · Bitboards · Exact Endgames · Web Studio" />
+  <meta name="twitter:image" content="https://rajathgadagkar.github.io/aegis-checkers/assets/aegischeckers-social.svg" />
   <style>
     :root {
-      --bg: #070d1a;
-      --surface: #0f172a;
-      --panel: rgba(20, 30, 50, 0.92);
-      --border: #24324a;
-      --border-strong: #334768;
-      --text: #f1f5f9;
-      --muted: #94a3b8;
-      --accent: #38bdf8;
-      --accent-hover: #0ea5e9;
+      --bg: #090807;
+      --surface: #17130e;
+      --panel: rgba(22, 18, 13, 0.94);
+      --border: #3a2c19;
+      --border-strong: #6c512a;
+      --text: #f4efe5;
+      --muted: #b6a78f;
+      --accent: #d9aa50;
+      --accent-hover: #f0c66f;
       --sq-light: #e6d6bd;
       --sq-dark: #8c6239;
       --sq-last-light: #f0e49a;
@@ -43,7 +57,7 @@
     body {
       margin: 0;
       font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
-      background: radial-gradient(circle at top, #131d33 0%, var(--bg) 65%);
+      background: radial-gradient(circle at 18% 0%, #241a0d 0%, #100e0a 34%, var(--bg) 72%);
       color: var(--text);
       min-height: 100vh;
       display: flex;
@@ -71,9 +85,9 @@
       font-weight: 600;
       padding: 3px 9px;
       border-radius: 999px;
-      background: rgba(56, 189, 248, 0.14);
+      background: rgba(217, 170, 80, 0.13);
       color: var(--accent);
-      border: 1px solid rgba(56, 189, 248, 0.3);
+      border: 1px solid rgba(217, 170, 80, 0.34);
     }
     .badge.ok {
       background: rgba(34, 197, 94, 0.14);
@@ -102,7 +116,7 @@
       transition: all 0.15s;
     }
     .tab-btn:hover { color: var(--text); }
-    .tab-btn.active { background: #0284c7; color: #fff; }
+    .tab-btn.active { background: linear-gradient(135deg, #f0ca78, #b9822f); color: #17110a; box-shadow: 0 2px 12px rgba(217,170,80,.18); }
 
     select, input[type="text"], input[type="number"] {
       background: var(--surface);
