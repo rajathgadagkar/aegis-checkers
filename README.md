@@ -106,7 +106,7 @@ Standard 8&times;8 English Draughts has roughly $5 \times 10^{20}$ reachable pos
 ## Engine Architecture
 
 ### Board Representation &amp; Move Generation
-- **32-Bit Bitboard Representation**: `bp`, `wp`, and `kings` (`uint32_t` each) mapping directly to standard PDN squares `1..32`, with inline `std::array<UndoState, 512>` history for zero-allocation `make_move` / `unmake_move`.
+- **32-Bit Bitboard Representation**: `bp`, `wp`, and `kings` (`uint32_t` each) mapping directly to standard PDN squares `1..32`, with a pre-reserved dynamically growing undo history for allocation-free normal `make_move` / `unmake_move` paths and safe long games.
 - **Single-Instruction Parallel Shifts**: Exact even/odd row masks (`shift_dl`, `shift_dr`, `shift_ul`, `shift_ur`) for `O(1)` forced-capture detection (`has_captures`) and branchless quiet move generation.
 - **Exact 180&deg; Color Symmetry**: Bit-reversal `flip_bb` maps any White-to-move position to an equivalent Black-to-move position, halving tablebase storage and guaranteeing exact color symmetry in evaluation and NNUE.
 - **Full WCDF English Draughts Rules**: Mandatory captures, complete multi-jump chains, crowning-immediately-ends-turn, king 4-jump diamond loops returning to the starting square, 3-fold repetition, and configurable 40-move (80-ply) draw rule.
@@ -179,10 +179,22 @@ Move generation is verified bit-for-bit on every CI run across Ubuntu, macOS, Wi
 | :--- | :---: | ---: | ---: | ---: | ---: | :---: |
 | `tablebases/aegis-4pc.tb` | `41` | `8,297,088` | `2,675,270` | `3,617,021` | `2,004,797` | `1.3 MB` |
 
-### Head-to-Head Match Testing
+### Reproducible Paired-Colour Strength Lab
+
+Build two engine revisions in separate directories, then run the candidate as engine A and the incumbent as engine B:
+
 ```bash
-python3 scripts/match.py ./aegis-checkers-new ./aegis-checkers-old --games 40 --movetime 50 --opt-a OwnBook=false --opt-b OwnBook=false
+python3 scripts/strength_lab.py ./build-candidate/aegis-checkers ./build-incumbent/aegis-checkers \
+  --pairs 30 --movetime-ms 100 --seed 20261220 \
+  --output results/v2.5-vs-v2.4.jsonl \
+  --summary results/v2.5-vs-v2.4-summary.json
 ```
+
+Use `--nodes 50000` instead of `--movetime-ms 100` for node-limited experiments. Each opening is played twice with colours reversed. The runner records every game, checks replayed positions through the machine-readable UCI `fen` command, handles no-legal-move losses, threefold repetition and the 80-quiet-ply draw rule, and writes JSONL game records plus a JSON summary. Engine response timeouts are treated as forfeits.
+
+The report includes the candidate's score and Elo estimate, plus a paired-opening 95% confidence interval and an approximate paired likelihood of superiority. These are screening statistics, not a substitute for larger gauntlets; increase the number of pairs before treating small Elo differences as meaningful.
+
+The legacy `scripts/match.py` and `scripts/pmatch.py` runners remain available for older workflows.
 
 ---
 
