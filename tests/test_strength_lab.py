@@ -41,6 +41,7 @@ class StrengthLabTests(unittest.TestCase):
         first = lab.scheduled_openings(20, 1234)
         second = lab.scheduled_openings(20, 1234)
         other = lab.scheduled_openings(20, 5678)
+        extended = lab.scheduled_openings(50, 1234, "extended")
         self.assertEqual(first, second)
         self.assertNotEqual(first, other)
         self.assertEqual(len(first), 20)
@@ -49,7 +50,19 @@ class StrengthLabTests(unittest.TestCase):
             key = tuple(opening)
             counts[key] = counts.get(key, 0) + 1
         self.assertLessEqual(max(counts.values()) - min(counts.values()), 1)
-        self.assertEqual(len(counts), len(lab.OPENINGS))
+        self.assertEqual(len(counts), len(lab.BASELINE_OPENINGS))
+        self.assertEqual(len(lab.BASELINE_OPENINGS), 14)
+        self.assertEqual(len(lab.EXTENDED_OPENINGS), 19)
+        self.assertEqual(len(lab.OPENING_SUITES["extended"]), 33)
+        self.assertEqual(len(set(map(tuple, extended))), 33)
+        self.assertEqual(len(extended), 50)
+        self.assertLessEqual(
+            max(extended.count(opening) for opening in lab.OPENING_SUITES["extended"])
+            - min(extended.count(opening) for opening in lab.OPENING_SUITES["extended"]),
+            1,
+        )
+        with self.assertRaises(ValueError):
+            lab.scheduled_openings(1, 1, "missing")
 
     def test_fen_parser_ignores_quiet_counter_for_repetition_key(self):
         first = lab.parse_fen("B:W21,22,K23:B1,2,3:H12")
