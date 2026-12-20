@@ -191,7 +191,22 @@ python3 scripts/strength_lab.py ./build-strength-lab/aegis-checkers ./build-stre
   --summary results/v2.5-vs-v2.4-summary.json
 ```
 
-The first engine (candidate A) is also the referee and must implement the custom UCI `fen` command. The second engine may be an older UCI-compatible release without that command; its moves are replayed and validated by A. The log records each engine's UCI name/author, startup diagnostics (including loaded NNUE and tablebase information), command, working directory and options, along with optional human-readable revision labels. Use `--nodes 50000` instead of `--movetime-ms 100` for node-limited experiments. Each opening is played twice with colours reversed. The runner records every game, checks replayed positions through the referee's machine-readable UCI `fen` command, handles no-legal-move losses, threefold repetition and the 80-quiet-ply draw rule, and writes JSONL game records plus a JSON summary. Engine response timeouts are treated as forfeits.
+The first engine (candidate A) is also the referee and must implement the diagnostic `fen` and `validate` commands. The validator reports how many replayed PDN moves were actually applied, so an illegal or unparsed move cannot pass merely because the side-to-move alternates. The second engine may be an older UCI-compatible release without these diagnostics; its moves are replayed and validated by A.
+
+Each opening is played twice with colours reversed. The runner records every game, checks every replayed move through the referee, handles no-legal-move losses, threefold repetition and the 80-quiet-ply draw rule, and writes JSONL game records plus a JSON summary. Engine response timeouts are treated as forfeits. Use `--nodes 50000` instead of `--movetime-ms 100` for node-limited experiments.
+
+The default `baseline` suite contains 14 curated two-ply lines. `--opening-suite extended` uses 32 curated two-ply lines. For broader opening diversity, `--opening-suite book` extracts every distinct even-ply prefix from the complete lines in `src/book.cpp`. The runner validates every selected book prefix through the candidate referee before the first game begins. It uses a seeded shuffle without replacement per round and logs the selected suite and the distinct-opening count:
+
+```bash
+python3 scripts/strength_lab.py ./build-strength-lab/aegis-checkers ./build-strength-lab/aegis-checkers \
+  --cwd-a "$PWD" --cwd-b "$PWD/../aegis-checkers-v2.4.0" \
+  --label-a "main-$(git rev-parse --short HEAD)" --label-b "v2.4.0" \
+  --opening-suite book --pairs 100 --movetime-ms 100 --seed 20261222 \
+  --output results/main-vs-v2.4.0-book.jsonl \
+  --summary results/main-vs-v2.4.0-book-summary.json
+```
+
+The report's Elo conversion is a descriptive score transformation. Opening-group intervals and approximate likelihood of superiority remain exploratory diagnostics, not calibrated engine Elo confidence intervals; do not use them alone as release-strength claims.
 
 ### Run and verify on macOS
 
