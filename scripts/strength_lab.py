@@ -100,6 +100,16 @@ def parse_fen(fen: str) -> FenState:
     return FenState(value, match.group(1), quiet_plies, repetition_key)
 
 
+def is_valid_pdn_move(move: str) -> bool:
+    if not is_valid_pdn_move(move):
+        return False
+    try:
+        squares = [int(value) for value in re.split(r"[-x]", move)]
+    except ValueError:
+        return False
+    return all(1 <= square <= 32 for square in squares)
+
+
 def expected_side(move_count: int) -> str:
     return "B" if move_count % 2 == 0 else "W"
 
@@ -275,7 +285,7 @@ class EngineProcess:
         move = tokens[1]
         if move.lower() in {"none", "0000", "(none)"}:
             return "none"
-        if not MOVE_RE.fullmatch(move):
+        if not is_valid_pdn_move(move):
             raise EngineProtocolError(f"{self.label} invalid PDN move token: {move!r}")
         return move
 
@@ -334,7 +344,7 @@ def play_game(
     for move in opening:
         if len(moves) >= max_plies:
             raise StrengthLabError("max-plies is shorter than the selected opening")
-        if not MOVE_RE.fullmatch(move):
+        if not is_valid_pdn_move(move):
             raise StrengthLabError(f"Invalid built-in opening move: {move}")
         moves.append(move)
         current = referee.position_fen(moves)
@@ -348,7 +358,7 @@ def play_game(
             f"Engines disagree on opening position: A={current.raw!r}, B={other_fen.raw!r}"
         )
 
-    while len(moves) < max_plies:
+    while len(moves) <= max_plies:
         a_to_move = _candidate_to_move(a_is_black, current.side)
         to_move = engine_a if a_to_move else engine_b
         try:
@@ -380,6 +390,12 @@ def play_game(
             return _game_result(
                 pair, game, opening, a_is_black, 0.5, len(moves), current.raw,
                 "threefold-repetition", moves,
+            )
+
+        if len(moves) >= max_plies:
+            return _game_result(
+                pair, game, opening, a_is_black, 0.5, len(moves), current.raw,
+                "max-plies-adjudication", moves,
             )
 
         moves.append(move)
@@ -452,8 +468,17 @@ def run(args: argparse.Namespace) -> Summary:
 
     command_a = _parse_command(args.engine_a, "engine A")
     command_b = _parse_command(args.engine_b, "engine B")
-    options_a = args.opt_a if args.opt_a is not None else ["OwnBook=false"]
-    options_b = args.opt_b if args.opt_b is not None else ["OwnBook=false"]
+    def options_with_defaults(user_options: Optional[list[str]]) -> list[str]:
+        options = ["OwnBook=false"]
+        for option in user_options or []:
+            key = option.split("=", 1)[0].strip().lower()
+            if key == "ownbook":
+                options = [item for item in options if item.split("=", 1)[0].strip().lower() != "ownbook"]
+            options.append(option)
+        return options
+
+    options_a = options_with_defaults(args.opt_a)
+    options_b = options_with_defaults(args.opt_b)
     openings = scheduled_openings(args.pairs, args.seed)
 
     output_path = Path(args.output)
