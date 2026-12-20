@@ -232,9 +232,9 @@ python3 scripts/strength_lab.py ./build-strength-lab/aegis-checkers ./build-stre
   --summary results/main-vs-v2.4.0-summary.json
 ```
 
-The same relative binary path is intentional: `--cwd-a` and `--cwd-b` make it resolve inside each checkout, with that revision's own `networks/` and `tablebases/` assets. Start with 30 opening pairs (60 games); increase to 100+ pairs for a more stable estimate.
+The same relative binary path is intentional: `--cwd-a` and `--cwd-b` make it resolve inside each checkout, with that revision's own `networks/` and `tablebases/` assets. Start with 30 paired match sets (60 games). The built-in suite currently has 14 distinct opening lines, so repeats are grouped together for statistical inference; increasing the pair count alone does not create more independent openings. Expand the verified opening suite before using larger tournament counts to narrow confidence intervals.
 
-The report includes the candidate's score and Elo estimate, plus a paired-opening 95% confidence interval (Student-t for variable paired scores, Wilson fallback when observed pair variance is zero) and an approximate paired likelihood of superiority. These are screening statistics, not a substitute for larger gauntlets; increase the number of pairs before treating small Elo differences as meaningful.
+The report includes the candidate's overall score and Elo estimate. Confidence intervals and the approximate likelihood of superiority are computed over **distinct opening lines**, not repeated match pairs, to avoid treating repeated openings as independent samples. Student-t is used for variable opening-group scores, with a Wilson fallback when observed opening-group variance is zero. The summary separately reports paired match sets and distinct opening groups. These are screening statistics, not a substitute for larger gauntlets; increase the number of pairs before treating small Elo differences as meaningful.
 
 The legacy `scripts/match.py` and `scripts/pmatch.py` runners remain available for older workflows.
 
