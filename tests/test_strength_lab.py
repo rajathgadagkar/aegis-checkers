@@ -176,6 +176,7 @@ class StrengthLabTests(unittest.TestCase):
                     if command == "uci":
                         print("id name FakeCheckers " + os.getcwd(), flush=True)
                         print("id author Aegis Test Suite", flush=True)
+                        print("info string NNUE loaded: networks/test.nnue", flush=True)
                         print("uciok", flush=True)
                     elif command == "isready":
                         print("readyok", flush=True)
@@ -191,6 +192,7 @@ class StrengthLabTests(unittest.TestCase):
             try:
                 self.assertIn(str(Path(directory).resolve()), engine.engine_name)
                 self.assertEqual(engine.engine_author, "Aegis Test Suite")
+                self.assertIn("NNUE loaded: networks/test.nnue", engine.startup_info)
                 state = engine.position_fen([])
                 self.assertEqual(state.side, "B")
                 self.assertEqual(engine.bestmove([], 10, None), "11-15")
