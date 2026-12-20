@@ -122,6 +122,10 @@ void UCIEngine::handle_command(const std::string& line) {
     } else if (cmd == "fen") {
         stop_search_thread();
         println("fen " + board_.to_fen());
+    } else if (cmd == "validate") {
+        stop_search_thread();
+        println("validation " + std::to_string(last_position_applied_) + " " +
+                std::to_string(last_position_expected_));
     } else if (cmd == "d") {
         println(board_.to_ascii());
         println("Static eval (HCE): " + std::to_string(eval::evaluate_hce(board_)) + " cp");
@@ -167,6 +171,8 @@ void UCIEngine::handle_command(const std::string& line) {
 void UCIEngine::handle_position(const std::string& args) {
     std::istringstream iss(args);
     std::string tok;
+    last_position_applied_ = 0;
+    last_position_expected_ = 0;
     if (!(iss >> tok)) return;
 
     if (tok == "startpos") {
@@ -179,17 +185,21 @@ void UCIEngine::handle_position(const std::string& args) {
             if (!fen.empty()) fen += ' ';
             fen += tok;
         }
-        board_.set_fen(fen);
+        if (!board_.set_fen(fen)) {
+            last_position_expected_ = 1;
+            return;
+        }
+    } else {
+        return;
     }
 
     if (tok == "moves") {
+        Move move;
         while (iss >> tok) {
-            Move m;
-            if (board_.parse_move(tok, m)) {
-                board_.make_move(m);
-            } else {
-                break;
-            }
+            ++last_position_expected_;
+            if (!board_.parse_move(tok, move)) break;
+            board_.make_move(move);
+            ++last_position_applied_;
         }
     }
 }
