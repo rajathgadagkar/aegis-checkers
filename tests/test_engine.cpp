@@ -6,6 +6,7 @@
 #include "nnue.hpp"
 #include "search.hpp"
 #include "tb.hpp"
+#include "training_rng.hpp"
 #include "zobrist.hpp"
 
 #include <cstdlib>
@@ -22,6 +23,22 @@ struct SearcherTestAccess {
         Searcher::Worker worker;
         worker.acc_stack.reset_root(board);
         return search.qsearch(worker, board, -SCORE_INF, SCORE_INF, ply);
+    }
+    static bool reset_clears_learning(Searcher& search) {
+        Searcher::Worker& w = *search.workers_[0];
+        w.history[BLACK][1][2] = 123;
+        w.cap_hist[WHITE][3][4] = -456;
+        w.cont_hist[BLACK][MAN][5][KING][6] = 789;
+        w.corr_hist[BLACK][17] = 321;
+        w.king_corr_hist[WHITE][19] = -222;
+        w.prev_corr_hist[BLACK][7][8] = 111;
+        search.reset_for_new_game();
+        return w.history[BLACK][1][2] == 0 &&
+               w.cap_hist[WHITE][3][4] == 0 &&
+               w.cont_hist[BLACK][MAN][5][KING][6] == 0 &&
+               w.corr_hist[BLACK][17] == 0 &&
+               w.king_corr_hist[WHITE][19] == 0 &&
+               w.prev_corr_hist[BLACK][7][8] == 0;
     }
 };
 } // namespace checkers
@@ -45,6 +62,21 @@ int main() {
     zobrist::init();
     book::init();
     tb::init();
+
+    // 0. Stable per-game self-play seeds and searcher reset
+    {
+        const uint64_t seed_a = training_rng::game_seed(1234567ULL, 42ULL);
+        const uint64_t seed_b = training_rng::game_seed(1234567ULL, 43ULL);
+        CHECK(seed_a == training_rng::game_seed(1234567ULL, 42ULL),
+              "per-game seed is repeatable for the same master seed and index");
+        CHECK(seed_a != seed_b, "different game indices receive distinct deterministic seeds");
+        CHECK(seed_a != training_rng::game_seed(7654321ULL, 42ULL),
+              "different master seeds produce different game seeds");
+
+        Searcher searcher(4, 1);
+        CHECK(SearcherTestAccess::reset_clears_learning(searcher),
+              "new-game reset clears all learned search histories");
+    }
 
     // 1. Perft exactness (OEIS A005163 / English Draughts)
     {
