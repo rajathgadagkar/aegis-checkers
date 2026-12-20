@@ -19,7 +19,9 @@
 
 </div>
 
----## What is AegisCheckers?
+---
+
+## What is AegisCheckers?
 
 **AegisCheckers** is an independent, open-source **English Draughts (8&times;8 American Checkers)** engine and exact endgame solver written completely from scratch in modern **C++17** &mdash; with zero external libraries or third-party engine code. Engineered for maximum playing strength, speed, and mathematical endgame exactness, it is designed to be fast, self-contained, and easy for anyone to play, study, or build on.
 
