@@ -164,7 +164,7 @@ int main() {
         const std::string start_fen = b.to_fen();
         const uint64_t start_hash = b.hash();
         const Color start_side = b.side_to_move();
-        constexpr int plies = Board::MAX_HISTORY + 1;
+        constexpr int plies = Board::MAX_HISTORY + MAX_PLY + 1;
 
         for (int i = 0; i < plies; ++i) b.make_null_move();
         CHECK(b.game_ply() == plies, "undo history grows beyond its initial reserve");
