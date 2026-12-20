@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstring>
 #include <iostream>
+#include <mutex>
 #include <sstream>
 
 namespace checkers {
@@ -16,22 +17,22 @@ namespace checkers {
 namespace {
 
 int LMR_TABLE[64][64];
-bool g_lmr_init = false;
+std::once_flag g_lmr_once;
 
 void init_lmr() {
-    if (g_lmr_init) return;
-    g_lmr_init = true;
-    for (int d = 0; d < 64; ++d) {
-        for (int m = 0; m < 64; ++m) {
-            if (d == 0 || m == 0) {
-                LMR_TABLE[d][m] = 0;
-            } else {
-                // 1024-scaled fractional LMR
-                double r = 0.65 + std::log(static_cast<double>(d)) * std::log(static_cast<double>(m)) / 2.45;
-                LMR_TABLE[d][m] = static_cast<int>(r * 1024.0);
+    std::call_once(g_lmr_once, [] {
+        for (int d = 0; d < 64; ++d) {
+            for (int m = 0; m < 64; ++m) {
+                if (d == 0 || m == 0) {
+                    LMR_TABLE[d][m] = 0;
+                } else {
+                    // 1024-scaled fractional LMR
+                    double r = 0.65 + std::log(static_cast<double>(d)) * std::log(static_cast<double>(m)) / 2.45;
+                    LMR_TABLE[d][m] = static_cast<int>(r * 1024.0);
+                }
             }
         }
-    }
+    });
 }
 
 inline void update_history(int16_t& entry, int bonus) {
@@ -126,6 +127,43 @@ void Searcher::set_rule40(bool enabled) { rule40_ = enabled; }
 void Searcher::set_move_overhead(int ms) { move_overhead_ms_ = std::clamp(ms, 0, 5000); }
 void Searcher::set_info_callback(InfoCallback cb) { info_cb_ = std::move(cb); }
 void Searcher::clear_tt() { tt_.clear(); }
+
+void Searcher::reset_for_new_game() {
+    // Training uses one search thread per worker and calls this only between games.
+    stop_flag_.store(false, std::memory_order_relaxed);
+    tt_.clear();
+    soft_limit_ms_ = 0;
+    hard_limit_ms_ = 0;
+    node_limit_ = 0;
+
+    for (auto& worker_ptr : workers_) {
+        Worker& w = *worker_ptr;
+        w.nodes.store(0, std::memory_order_relaxed);
+        w.tbhits.store(0, std::memory_order_relaxed);
+        w.seldepth = 0;
+        std::memset(w.killers, 0, sizeof(w.killers));
+        std::memset(w.countermoves, 0, sizeof(w.countermoves));
+        std::memset(w.history, 0, sizeof(w.history));
+        std::memset(w.pt_history, 0, sizeof(w.pt_history));
+        std::memset(w.cap_hist, 0, sizeof(w.cap_hist));
+        std::memset(w.cont_hist, 0, sizeof(w.cont_hist));
+        std::memset(w.corr_hist, 0, sizeof(w.corr_hist));
+        std::memset(w.king_corr_hist, 0, sizeof(w.king_corr_hist));
+        std::memset(w.prev_corr_hist, 0, sizeof(w.prev_corr_hist));
+        std::memset(w.pv_table, 0, sizeof(w.pv_table));
+        std::memset(w.pv_len, 0, sizeof(w.pv_len));
+        std::memset(w.static_eval_stack, 0, sizeof(w.static_eval_stack));
+        std::memset(w.move_stack, 0, sizeof(w.move_stack));
+        std::memset(w.pt_stack, 0, sizeof(w.pt_stack));
+        std::memset(w.root_nodes, 0, sizeof(w.root_nodes));
+        w.root_tb_fighting = false;
+        w.best_move = Move::null_move();
+        w.best_score = 0;
+        w.completed_depth = 0;
+        w.best_pv.clear();
+    }
+}
+
 void Searcher::stop() { stop_flag_.store(true, std::memory_order_relaxed); }
 
 bool Searcher::should_stop() const {
