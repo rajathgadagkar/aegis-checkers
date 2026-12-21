@@ -87,7 +87,22 @@ public:
 private:
     friend struct SearcherTestAccess;
 
+    // Negamax also recurses at the same search ply for verification searches.
+    // Keep large per-node scratch buffers in the heap-backed Worker, indexed by
+    // recursion depth rather than search ply.
+    static constexpr int MAX_SEARCH_FRAMES = MAX_PLY + 4;
+
     struct Worker {
+        struct SearchFrame {
+            MoveList moves{};
+            int scores[MAX_MOVES]{};
+            Move quiets_tried[MAX_MOVES]{};
+            PieceType quiets_pt[MAX_MOVES]{};
+            int quiets_count = 0;
+            Move caps_tried[MAX_MOVES]{};
+            int caps_count = 0;
+        };
+
         int id = 0;
         std::atomic<uint64_t> nodes{0};
         std::atomic<uint64_t> tbhits{0};
@@ -111,6 +126,11 @@ private:
         bool root_tb_fighting = false;
         nnue::AccumulatorStack acc_stack;
 
+        // Reusable recursion scratch: these large arrays used to live in each
+        // recursive call frame and could exhaust small std::thread stacks.
+        SearchFrame search_frames[MAX_SEARCH_FRAMES]{};
+        MoveList qsearch_moves[MAX_PLY]{};
+
         // Per-worker root result for Lazy SMP voting
         Move best_move = Move::null_move();
         int best_score = 0;
@@ -122,7 +142,8 @@ private:
     int negamax(Worker& w, Board& b, int depth, int alpha, int beta, int ply, bool cut_node,
                 bool allow_null = true,
                 const std::vector<Move>* excluded_root_moves = nullptr,
-                Move excluded_move = Move::null_move());
+                Move excluded_move = Move::null_move(),
+                int stack_depth = 0);
     int qsearch(Worker& w, Board& b, int alpha, int beta, int ply);
 
     void check_time(Worker& w);
