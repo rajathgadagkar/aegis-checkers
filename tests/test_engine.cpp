@@ -22,9 +22,9 @@ namespace checkers {
 // qsearch or Worker part of the public engine API.
 struct SearcherTestAccess {
     static int qsearch(Searcher& search, Board& board, int ply = 0) {
-        Searcher::Worker worker;
-        worker.acc_stack.reset_root(board);
-        return search.qsearch(worker, board, -SCORE_INF, SCORE_INF, ply);
+        auto worker = std::make_unique<Searcher::Worker>();
+        worker->acc_stack.reset_root(board);
+        return search.qsearch(*worker, board, -SCORE_INF, SCORE_INF, ply);
     }
     static bool reset_clears_learning(Searcher& search) {
         Searcher::Worker& w = *search.workers_[0];
