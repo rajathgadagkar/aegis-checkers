@@ -258,7 +258,8 @@ int Searcher::qsearch(Worker& w, Board& b, int alpha, int beta, int ply) {
         return stand_pat;
     }
 
-    MoveList caps;
+    MoveList& caps = w.qsearch_moves[ply];
+    caps.clear();
     generate_captures(b, caps);
     if (caps.empty()) {
         return eval_pos(w, b, ply);
@@ -315,7 +316,13 @@ int Searcher::qsearch(Worker& w, Board& b, int alpha, int beta, int ply) {
 int Searcher::negamax(Worker& w, Board& b, int depth, int alpha, int beta, int ply, bool cut_node,
                       bool allow_null,
                       const std::vector<Move>* excluded_root_moves,
-                      Move excluded_move) {
+                      Move excluded_move,
+                      int stack_depth) {
+    if (stack_depth < 0 || stack_depth >= MAX_SEARCH_FRAMES) {
+        // Defensive backstop: never overrun per-recursion scratch storage.
+        return eval_pos(w, b, std::clamp(ply, 0, MAX_PLY - 1));
+    }
+    Worker::SearchFrame& frame = w.search_frames[stack_depth];
     if (ply < MAX_PLY) w.pv_len[ply] = 0;
     if (ply > w.seldepth) w.seldepth = ply;
 
@@ -426,7 +433,8 @@ int Searcher::negamax(Worker& w, Board& b, int depth, int alpha, int beta, int p
         w.acc_stack.push_null(ply);
         b.make_null_move();
         tt_.prefetch(b.hash());
-        int nsc = -negamax(w, b, std::max(0, depth - R), -beta, -beta + 1, ply + 1, !cut_node, false);
+        int nsc = -negamax(w, b, std::max(0, depth - R), -beta, -beta + 1, ply + 1,
+                           !cut_node, false, nullptr, Move::null_move(), stack_depth + 1);
         b.unmake_null_move();
         if (should_stop()) return 0;
 
@@ -434,7 +442,8 @@ int Searcher::negamax(Worker& w, Board& b, int depth, int alpha, int beta, int p
             if (nsc >= SCORE_TB_WIN_IN_MAX) nsc = beta;
             if (depth < 10) return nsc;
             // Null-move verification search at high depth
-            int vsc = negamax(w, b, depth - R, beta - 1, beta, ply, false, false);
+            int vsc = negamax(w, b, depth - R, beta - 1, beta, ply, false, false,
+                               nullptr, Move::null_move(), stack_depth + 1);
             if (should_stop()) return 0;
             if (vsc >= beta) return nsc;
         }
@@ -446,14 +455,15 @@ int Searcher::negamax(Worker& w, Board& b, int depth, int alpha, int beta, int p
     if (!is_pv && !has_excluded && pc_eligible && depth >= 5 && std::abs(beta) < SCORE_TB_WIN_IN_MAX) {
         int pc_beta = beta + 150;
         if (!tte.hit || tte.depth < depth - 3 || tte.score >= pc_beta) {
-            MoveList pc_moves;
+            MoveList& moves = frame.moves;
+            moves.clear();
             if (in_capture) {
-                generate_captures(b, pc_moves);
+                generate_captures(b, moves);
             } else {
-                generate_quiets(b, pc_moves);
+                generate_quiets(b, moves);
             }
-            for (int i = 0; i < pc_moves.count; ++i) {
-                const Move& pm = pc_moves[i];
+            for (int i = 0; i < moves.count; ++i) {
+                const Move& pm = moves[i];
                 if (!pm.is_capture() && !pm.is_promo()) continue;
                 w.move_stack[ply] = pm;
                 w.pt_stack[ply] = (b.kings() & sq_bb(pm.from)) ? KING : MAN;
@@ -461,7 +471,8 @@ int Searcher::negamax(Worker& w, Board& b, int depth, int alpha, int beta, int p
                 b.make_move(pm);
                 int qsc = -qsearch(w, b, -pc_beta, -pc_beta + 1, ply + 1);
                 if (qsc >= pc_beta && !should_stop()) {
-                    int psc = -negamax(w, b, depth - 4, -pc_beta, -pc_beta + 1, ply + 1, !cut_node, true);
+                    int psc = -negamax(w, b, depth - 4, -pc_beta, -pc_beta + 1, ply + 1,
+                                           !cut_node, true, nullptr, Move::null_move(), stack_depth + 1);
                     if (psc >= pc_beta && !should_stop()) {
                         b.unmake_move();
                         tt_.store(key, pm.packed(), psc, raw_eval, depth - 3, BOUND_LOWER, ply, tt_pv);
@@ -480,7 +491,8 @@ int Searcher::negamax(Worker& w, Board& b, int depth, int alpha, int beta, int p
     }
 
     // Generate legal moves
-    MoveList moves;
+    MoveList& moves = frame.moves;
+    moves.clear();
     if (in_capture) {
         generate_captures(b, moves);
     } else {
@@ -492,7 +504,7 @@ int Searcher::negamax(Worker& w, Board& b, int depth, int alpha, int beta, int p
     }
 
     // Score moves for ordering (TT -> King-aware Captures + CapHist -> Promos -> Killers -> CM -> Histories)
-    int scores[MAX_MOVES];
+    int* scores = frame.scores;
     const Bitboard kings_bb = b.kings();
     const Move cm = (!prev_mv.is_null()) ? w.countermoves[prev_mv.from][prev_mv.to] : Move::null_move();
     bool tt_tactical = false;
@@ -529,11 +541,13 @@ int Searcher::negamax(Worker& w, Board& b, int depth, int alpha, int beta, int p
     Move best_move = Move::null_move();
     const int orig_alpha = alpha;
     int moves_searched = 0;
-    Move quiets_tried[MAX_MOVES];
-    PieceType quiets_pt[MAX_MOVES];
-    int quiets_count = 0;
-    Move caps_tried[MAX_MOVES];
-    int caps_count = 0;
+    Move* quiets_tried = frame.quiets_tried;
+    PieceType* quiets_pt = frame.quiets_pt;
+    int& quiets_count = frame.quiets_count;
+    Move* caps_tried = frame.caps_tried;
+    int& caps_count = frame.caps_count;
+    quiets_count = 0;
+    caps_count = 0;
 
     for (int i = 0; i < moves.count; ++i) {
         int best_idx = i;
@@ -581,7 +595,8 @@ int Searcher::negamax(Worker& w, Board& b, int depth, int alpha, int beta, int p
             moves.count > 1) {
             int s_beta = std::max(-SCORE_TB_WIN_IN_MAX + 1, tte.score - 2 * depth);
             int s_depth = (depth - 1) / 2;
-            int s_score = negamax(w, b, s_depth, s_beta - 1, s_beta, ply, cut_node, true, nullptr, m);
+            int s_score = negamax(w, b, s_depth, s_beta - 1, s_beta, ply, cut_node, true,
+                                  nullptr, m, stack_depth + 1);
             if (should_stop()) return 0;
 
             if (s_score < s_beta) {
@@ -620,7 +635,8 @@ int Searcher::negamax(Worker& w, Board& b, int depth, int alpha, int beta, int p
         int score = 0;
 
         if (moves_searched == 0) {
-            score = -negamax(w, b, new_depth, -beta, -alpha, ply + 1, false, true);
+            score = -negamax(w, b, new_depth, -beta, -alpha, ply + 1, false, true,
+                              nullptr, Move::null_move(), stack_depth + 1);
         } else {
             // Late Move Reductions (LMR)
             int R = 0;
@@ -653,18 +669,21 @@ int Searcher::negamax(Worker& w, Board& b, int depth, int alpha, int beta, int p
             }
 
             // Null-window scout search
-            score = -negamax(w, b, lmr_d, -alpha - 1, -alpha, ply + 1, true, true);
+            score = -negamax(w, b, lmr_d, -alpha - 1, -alpha, ply + 1, true, true,
+                              nullptr, Move::null_move(), stack_depth + 1);
 
             // Re-search at deeper/full/shallower depth if reduced search beat alpha
             if (R > 0 && score > alpha) {
                 const bool do_deeper    = score > best_score + 45 + 2 * new_depth;
                 const bool do_shallower = score < best_score + new_depth;
                 int re_depth = std::max(0, new_depth + (do_deeper ? 1 : 0) - (do_shallower ? 1 : 0));
-                score = -negamax(w, b, re_depth, -alpha - 1, -alpha, ply + 1, !cut_node, true);
+                score = -negamax(w, b, re_depth, -alpha - 1, -alpha, ply + 1, !cut_node, true,
+                                  nullptr, Move::null_move(), stack_depth + 1);
             }
             // Full PV re-search if null-window beat alpha
             if (is_pv && score > alpha && score < beta) {
-                score = -negamax(w, b, new_depth, -beta, -alpha, ply + 1, false, true);
+                score = -negamax(w, b, new_depth, -beta, -alpha, ply + 1, false, true,
+                                  nullptr, Move::null_move(), stack_depth + 1);
             }
         }
 
