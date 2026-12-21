@@ -90,7 +90,7 @@ private:
     // Negamax also recurses at the same search ply for verification searches.
     // Keep large per-node scratch buffers in the heap-backed Worker, indexed by
     // recursion depth rather than search ply.
-    static constexpr int MAX_SEARCH_FRAMES = MAX_PLY + 4;
+    static constexpr int MAX_SEARCH_FRAMES = 2 * MAX_PLY + 8;
 
     struct Worker {
         struct SearchFrame {
