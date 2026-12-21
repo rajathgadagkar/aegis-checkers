@@ -9,9 +9,11 @@
 #include "training_rng.hpp"
 #include "zobrist.hpp"
 
+#include <atomic>
 #include <cstdlib>
 #include <iostream>
 #include <string>
+#include <thread>
 
 using namespace checkers;
 
@@ -319,6 +321,27 @@ int main() {
             }
             CHECK(exact_ok, "lazy incremental NNUE matches full refresh bit-for-bit across 2-ply sequences");
         }
+    }
+
+    // 11. Regression: deep king-endgame search must fit a fresh OS thread stack.
+    {
+        std::atomic<bool> search_completed{false};
+        std::thread endgame_search([&search_completed]() {
+            Board endgame;
+            if (!endgame.set_fen("W:WK2,K5,6:B3,8,10,12,K14,K18,20:H3")) {
+                return;
+            }
+
+            Searcher searcher(8, 1);
+            SearchLimits limits;
+            limits.movetime_ms = 200;
+            limits.silent = true;
+            const SearchResult result = searcher.search(endgame, limits);
+            search_completed.store(!result.best_move.is_null(), std::memory_order_relaxed);
+        });
+        endgame_search.join();
+        CHECK(search_completed.load(std::memory_order_relaxed),
+              "deep king-endgame search completes on a fresh worker thread stack");
     }
 
     std::cout << "AegisCheckers Test Suite: " << g_passed << " passed, " << g_failed << " failed.\n";
