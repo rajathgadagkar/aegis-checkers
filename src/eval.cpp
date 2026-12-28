@@ -9,7 +9,7 @@ namespace checkers {
 namespace eval {
 
 namespace detail {
-int detail::runaway_man_bonus(Bitboard my_men, Bitboard occupancy) {
+int runaway_man_bonus(Bitboard my_men, Bitboard occupancy) {
     const Bitboard empty = ~occupancy;
 
     // A rank-6 man is one clear move from promotion.
