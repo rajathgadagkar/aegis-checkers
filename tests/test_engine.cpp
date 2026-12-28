@@ -255,7 +255,7 @@ int main() {
               "qsearch does not score a mobile quiet position as terminal");
     }
 
-    // 7b. Undo history grows beyond its initial reserve.
+    // 7c. Undo history grows beyond its initial reserve.
     {
         Board b;
         const std::string start_fen = b.to_fen();

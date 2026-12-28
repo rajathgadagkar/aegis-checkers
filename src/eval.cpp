@@ -8,6 +8,28 @@
 namespace checkers {
 namespace eval {
 
+namespace detail {
+int detail::runaway_man_bonus(Bitboard my_men, Bitboard occupancy) {
+    const Bitboard empty = ~occupancy;
+
+    // A rank-6 man is one clear move from promotion.
+    const Bitboard rank6_men = my_men & BB_RANK_6;
+    const Bitboard can_promote_now =
+        step_up(empty & BB_RANK_7) & rank6_men;
+
+    // A rank-5 man is only a runaway when at least one specific two-step
+    // route is clear: its rank-6 landing square and the promotion square.
+    const Bitboard viable_rank6_landings =
+        step_up(empty & BB_RANK_7) & empty & BB_RANK_6;
+    const Bitboard can_promote_next =
+        step_up(viable_rank6_landings) & my_men & BB_RANK_5;
+
+    return popcount(can_promote_now) * 42 +
+           popcount(can_promote_next) * 24;
+}
+
+} // namespace detail
+
 namespace {
 
 // Tapered Piece-Square Tables (from Black's perspective, moving from row 0 -> row 7)
@@ -65,24 +87,6 @@ constexpr int KING_PST_EG[32] = {
     -10,  -2,  -2,  -4
 };
 
-int detail::runaway_man_bonus(Bitboard my_men, Bitboard occupancy) {
-    const Bitboard empty = ~occupancy;
-
-    // A rank-6 man is one clear move from promotion.
-    const Bitboard rank6_men = my_men & BB_RANK_6;
-    const Bitboard can_promote_now =
-        step_up(empty & BB_RANK_7) & rank6_men;
-
-    // A rank-5 man is only a runaway when at least one specific two-step
-    // route is clear: its rank-6 landing square and the promotion square.
-    const Bitboard viable_rank6_landings =
-        step_up(empty & BB_RANK_7) & empty & BB_RANK_6;
-    const Bitboard can_promote_next =
-        step_up(viable_rank6_landings) & my_men & BB_RANK_5;
-
-    return popcount(can_promote_now) * 42 +
-           popcount(can_promote_next) * 24;
-}
 
 inline int evaluate_color_structural(Bitboard my_men, Bitboard my_kings,
                                      Bitboard opp_men, Bitboard opp_kings,
