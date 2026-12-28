@@ -44,8 +44,11 @@ jobs:
           else
             TRAINER=./build/aegis-nnue-trainer
           fi
-          "$TRAINER" --games 20 --depth 1 --epochs 1 --threads 1 --hidden 128 --seed 314159 --out build/nnue-trainer-smoke.nnue
+          "$TRAINER" --games 20 --depth 1 --epochs 1 --threads 1 --hidden 128 --seed 314159 --save-data build/nnue-trainer-smoke.data --out build/nnue-trainer-smoke.nnue
           test -s build/nnue-trainer-smoke.nnue
+          test -s build/nnue-trainer-smoke.data
+          "$TRAINER" --games 0 --depth 1 --epochs 1 --threads 1 --hidden 128 --seed 271828 --load-data build/nnue-trainer-smoke.data --out build/nnue-trainer-reload-smoke.nnue
+          test -s build/nnue-trainer-reload-smoke.nnue
 
       - name: Run benchmark & UCI smoke test
         shell: bash
