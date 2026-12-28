@@ -283,7 +283,8 @@ int main() {
 
             uint64_t poll_stride =
                 node_budget / (static_cast<uint64_t>(worker_count) * 32);
-            poll_stride = std::clamp<uint64_t>(poll_stride, 1, 64);
+            if (poll_stride < 1) poll_stride = 1;
+            if (poll_stride > 64) poll_stride = 64;
             const uint64_t tolerance =
                 static_cast<uint64_t>(worker_count) *
                     (poll_stride + 4) + 32;
