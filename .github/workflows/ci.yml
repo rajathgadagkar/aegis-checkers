@@ -58,10 +58,10 @@ jobs:
 
           log = Path("build/nnue-best-checkpoint-smoke.log").read_text()
           baseline = re.search(
-              r"Warm-started from .*?\\(val MSE ([0-9.eE+-]+)\\)", log
+              r"Warm-started from .*?\(val MSE ([0-9.eE+-]+)\)", log
           )
           selected = re.search(
-              r"Selected validation checkpoint: .*?\\(MSE ([0-9.eE+-]+)\\)", log
+              r"Selected validation checkpoint: .*?\(MSE ([0-9.eE+-]+)\)", log
           )
           if baseline is None or selected is None:
               raise SystemExit("trainer did not report baseline and selected validation MSE")
