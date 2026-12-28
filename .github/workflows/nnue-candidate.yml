@@ -11,7 +11,7 @@ on:
       games:
         description: Self-play games for the candidate dataset
         type: number
-        default: 6000
+        default: 9000
         required: true
       depth:
         description: Teacher search depth
@@ -38,10 +38,15 @@ on:
         type: number
         default: 0.0005
         required: true
+      match_seed:
+        description: Independent seed for opening scheduling
+        type: string
+        default: "20261230"
+        required: true
       pairs:
         description: Paired-colour match sets against v5
         type: number
-        default: 48
+        default: 192
         required: true
 
 permissions:
@@ -56,13 +61,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 360
     env:
-      TRAIN_GAMES: ${{ inputs.games || 6000 }}
+      TRAIN_GAMES: ${{ inputs.games || 9000 }}
       TRAIN_DEPTH: ${{ inputs.depth || 10 }}
       TRAIN_EPOCHS: ${{ inputs.epochs || 12 }}
       TRAIN_THREADS: ${{ inputs.threads || 2 }}
       TRAIN_SEED: ${{ inputs.seed || '20261229' }}
+      MATCH_SEED: ${{ inputs.match_seed || '20261230' }}
       TRAIN_LR: ${{ inputs.lr || 0.0005 }}
-      MATCH_PAIRS: ${{ inputs.pairs || 48 }}
+      MATCH_PAIRS: ${{ inputs.pairs || 192 }}
     steps:
       - name: Check out source
         uses: actions/checkout@v4
@@ -86,6 +92,7 @@ jobs:
               "threads": int(os.environ["TRAIN_THREADS"]),
               "pairs": int(os.environ["MATCH_PAIRS"]),
               "seed": int(os.environ["TRAIN_SEED"]),
+              "match_seed": int(os.environ["MATCH_SEED"]),
               "lr": float(os.environ["TRAIN_LR"]),
           }
           bounds = {
@@ -139,6 +146,7 @@ jobs:
             "learning_rate": $TRAIN_LR,
             "wdl_blend": 0.25,
             "seed": "$TRAIN_SEED",
+            "match_seed": "$MATCH_SEED",
             "source_commit": "$GITHUB_SHA"
           }
           EOF
@@ -162,7 +170,7 @@ jobs:
             --opening-suite extended \
             --nodes 25000 \
             --timeout 90 \
-            --seed "$TRAIN_SEED" \
+            --seed "$MATCH_SEED" \
             --label-a v6-candidate \
             --label-b v5 \
             --cwd-a "$PWD" \
