@@ -6,6 +6,7 @@ on:
       - audit/search-strength-phase1
     paths:
       - .github/workflows/nnue-candidate.yml
+      - tools/nnue_trainer.cpp
   workflow_dispatch:
     inputs:
       games:
