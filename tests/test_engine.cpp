@@ -206,7 +206,34 @@ int main() {
         CHECK(b.to_fen() == fen, "FEN roundtrip exact match");
     }
 
-    // 7a. Quiet-horizon terminal detection (blocked side to move loses)
+    // 7a. Runaway-man heuristic must score each clear route independently.
+    {
+        // Square indices are zero-based bit positions (PDN square = index + 1).
+        const Bitboard rank5_clear = (1u << 20); // PDN 21
+        const Bitboard rank5_blocked = (1u << 22); // PDN 23
+        const Bitboard king_blockers = (1u << 25) | (1u << 26); // PDN 26 and 27
+
+        CHECK(eval::detail::runaway_man_bonus(
+                  rank5_clear, rank5_clear) == 24,
+              "rank-5 man with a clear two-step route receives its bonus");
+
+        CHECK(eval::detail::runaway_man_bonus(
+                  rank5_clear | rank5_blocked,
+                  rank5_clear | rank5_blocked | king_blockers) == 24,
+              "blocked rank-5 man does not inherit another man's runaway bonus");
+
+        CHECK(eval::detail::runaway_man_bonus(
+                  rank5_blocked, rank5_blocked | king_blockers) == 0,
+              "rank-5 man blocked on both forward squares receives no bonus");
+
+        const Bitboard rank6_man = (1u << 24); // PDN 25
+        CHECK(eval::detail::runaway_man_bonus(
+                  rank6_man, rank6_man) == 42,
+              "rank-6 man with a clear promotion square receives its bonus");
+    }
+
+    // 7b. Quiet-horizon terminal detection (blocked side to move loses)
+
     {
         Board blocked;
         CHECK(blocked.set_fen("B:W1,2,3,29,30:B25"), "parse blocked qsearch position");
