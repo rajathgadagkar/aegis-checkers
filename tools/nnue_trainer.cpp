@@ -55,6 +55,7 @@ int main(int argc, char** argv) {
     std::string save_data;             // append generated samples (binary) to this file
     std::vector<std::string> load_data; // extra sample files to train on
     std::string init_net;              // warm-start weights from an existing .nnue
+    bool allow_empty_validation = false;
 
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
@@ -71,17 +72,33 @@ int main(int argc, char** argv) {
         else if (a == "--save-data" && i + 1 < argc) save_data = argv[++i];
         else if (a == "--load-data" && i + 1 < argc) load_data.push_back(argv[++i]);
         else if (a == "--init" && i + 1 < argc) init_net = argv[++i];
+        else if (a == "--allow-empty-validation") allow_empty_validation = true;
     }
 
     if (num_games < 0 || search_depth < 1 || epochs < 1 || threads < 1) {
         std::cerr << "Error: games must be non-negative; depth, epochs and threads must be positive.\n";
         return 1;
     }
+    if (!std::isfinite(lr) || lr <= 0.0 ||
+        !std::isfinite(wdl_blend) || wdl_blend < 0.0 || wdl_blend > 1.0) {
+        std::cerr << "Error: learning rate must be finite and positive, and --wdl must be in [0, 1].\n";
+        return 1;
+    }
+    if (out_path.empty() || (!selfplay_net.empty() && out_path == selfplay_net) ||
+        (!init_net.empty() && out_path == init_net)) {
+        std::cerr << "Error: output path must be non-empty and must not overwrite the teacher or warm-start network.\n";
+        return 1;
+    }
 
     if (hidden_size != 128 && hidden_size != 256) hidden_size = 256;
 
     book::set_enabled(false);
-    if (!selfplay_net.empty() && nnue::load_network(selfplay_net, false)) {
+    if (!selfplay_net.empty()) {
+        if (!nnue::load_network(selfplay_net, false)) {
+            std::cerr << "Error: --selfplay-net was supplied but could not be loaded: "
+                      << selfplay_net << "\n";
+            return 1;
+        }
         nnue::set_enabled(true);
         std::cout << "Bootstrapping self-play with teacher network: " << selfplay_net << "\n";
     } else {
@@ -201,31 +218,93 @@ int main(int argc, char** argv) {
               << "Collected " << train_ds.size() << " train + " << val_ds.size()
               << " val quiet positions in " << gen_ms << " ms.\n" << std::flush;
 
-    // Persist freshly generated samples (append) so datasets can be built across runs
+    auto sample_is_valid = [](const Sample& smp) {
+        const Bitboard occupancy = smp.bp | smp.wp;
+        return (smp.bp & smp.wp) == 0 &&
+               (smp.kings & ~occupancy) == 0 &&
+               (smp.side == BLACK || smp.side == WHITE) &&
+               smp.score > -2000 && smp.score < 2000 &&
+               smp.result >= -1 && smp.result <= 1;
+    };
+
+    // Persist freshly generated samples (append) so datasets can be built across runs.
     if (!save_data.empty() && (!train_ds.empty() || !val_ds.empty())) {
         std::ofstream ofs(save_data, std::ios::binary | std::ios::app);
+        if (!ofs) {
+            std::cerr << "Error: cannot open sample output file: " << save_data << "\n";
+            return 1;
+        }
         for (int pass = 0; pass < 2; ++pass) {
             const auto& ds = pass ? val_ds : train_ds;
-            uint8_t flag = static_cast<uint8_t>(pass);
+            const uint8_t flag = static_cast<uint8_t>(pass);
             for (const auto& smp : ds) {
+                if (!sample_is_valid(smp)) {
+                    std::cerr << "Error: generated an invalid training sample.\n";
+                    return 1;
+                }
                 ofs.write(reinterpret_cast<const char*>(&smp), sizeof(Sample));
                 ofs.write(reinterpret_cast<const char*>(&flag), 1);
+                if (!ofs) {
+                    std::cerr << "Error: failed while writing sample output file: "
+                              << save_data << "\n";
+                    return 1;
+                }
             }
         }
         std::cout << "Appended samples to " << save_data << "\n";
     }
+
     for (const auto& path : load_data) {
         std::ifstream ifs(path, std::ios::binary);
-        size_t nt = 0, nv = 0;
-        Sample smp; uint8_t flag;
-        while (ifs.read(reinterpret_cast<char*>(&smp), sizeof(Sample)) &&
-               ifs.read(reinterpret_cast<char*>(&flag), 1)) {
-            if (flag) { val_ds.push_back(smp); ++nv; } else { train_ds.push_back(smp); ++nt; }
+        if (!ifs) {
+            std::cerr << "Error: cannot open sample input file: " << path << "\n";
+            return 1;
         }
-        std::cout << "Loaded " << nt << " train + " << nv << " val samples from " << path << "\n";
+
+        size_t nt = 0, nv = 0;
+        while (true) {
+            Sample smp{};
+            ifs.read(reinterpret_cast<char*>(&smp), sizeof(Sample));
+            if (ifs.gcount() == 0 && ifs.eof()) break;
+            if (!ifs || ifs.gcount() != static_cast<std::streamsize>(sizeof(Sample))) {
+                std::cerr << "Error: truncated sample record in " << path << "\n";
+                return 1;
+            }
+
+            uint8_t flag = 0;
+            if (!ifs.read(reinterpret_cast<char*>(&flag), 1) || flag > 1) {
+                std::cerr << "Error: missing or invalid split flag in " << path << "\n";
+                return 1;
+            }
+            if (!sample_is_valid(smp)) {
+                std::cerr << "Error: invalid position or label in sample file: "
+                          << path << "\n";
+                return 1;
+            }
+
+            if (flag) {
+                val_ds.push_back(smp);
+                ++nv;
+            } else {
+                train_ds.push_back(smp);
+                ++nt;
+            }
+        }
+        std::cout << "Loaded " << nt << " train + " << nv << " val samples from "
+                  << path << "\n";
     }
-    std::cout << "Dataset: " << train_ds.size() << " train / " << val_ds.size() << " val\n" << std::flush;
-    if (train_ds.empty()) return 1;
+
+    std::cout << "Dataset: " << train_ds.size() << " train / " << val_ds.size()
+              << " val\n" << std::flush;
+    if (train_ds.empty()) {
+        std::cerr << "Error: no training samples were loaded or generated.\n";
+        return 1;
+    }
+    if (val_ds.empty() && !allow_empty_validation) {
+        std::cerr << "Error: validation split is empty. Generate/load held-out games, "
+                     "or pass --allow-empty-validation to opt out explicitly.\n";
+        return 1;
+    }
 
     constexpr int IN = nnue::INPUT_SIZE;
     const int HID = hidden_size;
@@ -313,8 +392,14 @@ int main(int argc, char** argv) {
             for (int h = 0; h < 2 * HID; ++h) out_w[b * 2 * HID + h] = n->out_weights[b][h] / float(nnue::QB);
             out_b[b] = n->out_bias[b] / float(nnue::QA * nnue::QB);
         }
-        std::cout << "Warm-started from " << init_net << " (val MSE "
-                  << eval_mse(val_ds, ft_w, ft_b, out_w, out_b) << ")\n" << std::flush;
+        std::cout << "Warm-started from " << init_net;
+        if (!val_ds.empty()) {
+            std::cout << " (val MSE "
+                      << eval_mse(val_ds, ft_w, ft_b, out_w, out_b) << ")";
+        } else {
+            std::cout << " (validation MSE unavailable)";
+        }
+        std::cout << "\n" << std::flush;
     }
 
     std::vector<float> acc_s(HID), acc_o(HID), act_s(HID), act_o(HID), d_acc_s(HID), d_acc_o(HID);
@@ -442,10 +527,15 @@ int main(int argc, char** argv) {
 
         if (ep == 1 || ep % 5 == 0 || ep == epochs) {
             double tr_mse = epoch_loss / static_cast<double>(train_ds.size());
-            double va_mse = eval_mse(val_ds, ft_w, ft_b, out_w, out_b);
             std::cout << "Epoch " << ep << "/" << epochs
-                      << " | Train MSE: " << tr_mse
-                      << " | Val MSE: " << va_mse << "\n" << std::flush;
+                      << " | Train MSE: " << tr_mse;
+            if (!val_ds.empty()) {
+                std::cout << " | Val MSE: "
+                          << eval_mse(val_ds, ft_w, ft_b, out_w, out_b);
+            } else {
+                std::cout << " | Val MSE: n/a";
+            }
+            std::cout << "\n" << std::flush;
         }
     }
 
@@ -456,8 +546,14 @@ int main(int argc, char** argv) {
         for (auto& x : swa_ft_b) x *= inv;
         for (auto& x : swa_out_w) x *= inv;
         for (auto& x : swa_out_b) x *= inv;
-        double swa_val = eval_mse(val_ds, swa_ft_w, swa_ft_b, swa_out_w, swa_out_b);
-        std::cout << "SWA (" << swa_count << " epochs) Val MSE: " << swa_val << "\n" << std::flush;
+        std::cout << "SWA (" << swa_count << " epochs)";
+        if (!val_ds.empty()) {
+            std::cout << " Val MSE: "
+                      << eval_mse(val_ds, swa_ft_w, swa_ft_b, swa_out_w, swa_out_b);
+        } else {
+            std::cout << " Val MSE: n/a";
+        }
+        std::cout << "\n" << std::flush;
         ft_w.swap(swa_ft_w);
         ft_b.swap(swa_ft_b);
         out_w.swap(swa_out_w);
@@ -489,6 +585,34 @@ int main(int argc, char** argv) {
         std::cerr << "Error: failed to save NNUE network to " << out_path << "\n";
         return 1;
     }
-    std::cout << "Saved quantized AEGISCK" << (HID == 256 ? "2" : "1") << " network to " << out_path << "\n";
+    if (!nnue::load_network(out_path, true)) {
+        std::cerr << "Error: saved NNUE network could not be reloaded for runtime validation.\n";
+        return 1;
+    }
+
+    if (!val_ds.empty()) {
+        double quantized_loss = 0.0;
+        for (const auto& smp : val_ds) {
+            Board position;
+            position.set_raw(smp.bp, smp.wp, smp.kings, smp.side, 0);
+            const int quantized_score = nnue::evaluate(position);
+            const double prediction = sigmoid(
+                static_cast<double>(quantized_score) * k_scale
+            );
+            const double target =
+                (1.0 - wdl_blend) * sigmoid(static_cast<double>(smp.score) * k_scale) +
+                wdl_blend * 0.5 * (static_cast<double>(smp.result) + 1.0);
+            const double diff = prediction - target;
+            quantized_loss += diff * diff;
+        }
+        quantized_loss /= static_cast<double>(val_ds.size());
+        std::cout << "Quantized runtime validation MSE: "
+                  << quantized_loss << "\n";
+    } else {
+        std::cout << "Quantized runtime validation MSE: n/a\n";
+    }
+
+    std::cout << "Saved quantized AEGISCK" << (HID == 256 ? "2" : "1")
+              << " network to " << out_path << "\n";
     return 0;
 }
