@@ -51,6 +51,9 @@ struct SearcherTestAccess {
     ) {
         return search.verify_all_null_move_pruning_;
     }
+    static bool nmp_diagnostics_enabled(const Searcher& search) {
+        return search.nmp_diagnostics_enabled_;
+    }
 
 };
 } // namespace checkers
@@ -104,6 +107,15 @@ int main() {
         CHECK(!SearcherTestAccess::verify_all_null_move_pruning_enabled(
                   nmp_searcher),
               "full NMP verification is disabled by default");
+        CHECK(!SearcherTestAccess::nmp_diagnostics_enabled(nmp_searcher),
+              "NMP diagnostics are disabled by default");
+
+        nmp_searcher.set_nmp_diagnostics_enabled(true);
+        CHECK(SearcherTestAccess::nmp_diagnostics_enabled(nmp_searcher),
+              "NMP diagnostics can be enabled");
+        nmp_searcher.set_nmp_diagnostics_enabled(false);
+        CHECK(!SearcherTestAccess::nmp_diagnostics_enabled(nmp_searcher),
+              "NMP diagnostics can be disabled");
 
         nmp_searcher.set_verify_all_null_move_pruning(true);
         CHECK(SearcherTestAccess::verify_all_null_move_pruning_enabled(
