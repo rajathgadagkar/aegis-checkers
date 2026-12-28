@@ -88,6 +88,7 @@ void UCIEngine::handle_command(const std::string& line) {
         println("option name UseNNUE type check default true");
         println("option name UseNullMovePruning type check default false");
         println("option name VerifyAllNullMovePruning type check default false");
+        println("option name NMPDiagnostics type check default false");
         println("option name EvalFile type string default networks/aegis-ck-v5.nnue");
         println("option name OwnBook type check default true");
         println("option name BookBestMove type check default false");
@@ -243,6 +244,10 @@ void UCIEngine::handle_setoption(const std::string& args) {
         searcher_.set_null_move_pruning(value == "true" || value == "1");
     } else if (name == "VerifyAllNullMovePruning") {
         searcher_.set_verify_all_null_move_pruning(
+            value == "true" || value == "1"
+        );
+    } else if (name == "NMPDiagnostics") {
+        searcher_.set_nmp_diagnostics_enabled(
             value == "true" || value == "1"
         );
     } else if (name == "EvalFile") {
