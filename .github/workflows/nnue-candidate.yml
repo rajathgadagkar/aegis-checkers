@@ -47,7 +47,7 @@ on:
       pairs:
         description: Paired-colour match sets against v5
         type: number
-        default: 192
+        default: 236
         required: true
 
 permissions:
@@ -69,7 +69,7 @@ jobs:
       TRAIN_SEED: ${{ inputs.seed || '20261229' }}
       MATCH_SEED: ${{ inputs.match_seed || '20261230' }}
       TRAIN_LR: ${{ inputs.lr || 0.0005 }}
-      MATCH_PAIRS: ${{ inputs.pairs || 192 }}
+      MATCH_PAIRS: ${{ inputs.pairs || 236 }}
     steps:
       - name: Check out source
         uses: actions/checkout@v4
@@ -168,7 +168,7 @@ jobs:
           python scripts/strength_lab.py \
             ./build/aegis-checkers ./build/aegis-checkers \
             --pairs "$MATCH_PAIRS" \
-            --opening-suite extended \
+            --opening-suite book \
             --nodes 25000 \
             --timeout 90 \
             --seed "$MATCH_SEED" \
