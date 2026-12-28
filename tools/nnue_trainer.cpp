@@ -14,6 +14,7 @@
 #include <chrono>
 #include <cmath>
 #include <iostream>
+#include <limits>
 #include <fstream>
 #include <random>
 #include <string>
@@ -407,6 +408,21 @@ int main(int argc, char** argv) {
         std::cout << "\n" << std::flush;
     }
 
+    // Keep the best held-out checkpoint, including the original warm start.
+    // This prevents a later epoch or SWA average from replacing a better model
+    // merely because training loss continued to decrease.
+    std::vector<float> best_ft_w, best_ft_b, best_out_w, best_out_b;
+    double best_val_mse = std::numeric_limits<double>::infinity();
+    int best_epoch = 0; // 0 denotes the initial/warm-start weights; -1 denotes SWA.
+    std::string best_checkpoint = init_net.empty() ? "initial weights" : "warm start";
+    if (!val_ds.empty()) {
+        best_val_mse = eval_mse(val_ds, ft_w, ft_b, out_w, out_b);
+        best_ft_w = ft_w;
+        best_ft_b = ft_b;
+        best_out_w = out_w;
+        best_out_b = out_b;
+    }
+
     std::vector<float> acc_s(HID), acc_o(HID), act_s(HID), act_o(HID), d_acc_s(HID), d_acc_o(HID);
 
     for (int ep = 1; ep <= epochs; ++ep) {
@@ -530,13 +546,26 @@ int main(int argc, char** argv) {
             for (size_t i = 0; i < out_b.size(); ++i) swa_out_b[i] += out_b[i];
         }
 
+        const double epoch_val_mse = val_ds.empty()
+            ? std::numeric_limits<double>::infinity()
+            : eval_mse(val_ds, ft_w, ft_b, out_w, out_b);
+        if (!val_ds.empty() && epoch_val_mse < best_val_mse) {
+            best_val_mse = epoch_val_mse;
+            best_epoch = ep;
+            best_checkpoint = "epoch " + std::to_string(ep);
+            best_ft_w = ft_w;
+            best_ft_b = ft_b;
+            best_out_w = out_w;
+            best_out_b = out_b;
+        }
+
         if (ep == 1 || ep % 5 == 0 || ep == epochs) {
-            double tr_mse = epoch_loss / static_cast<double>(train_ds.size());
+            const double tr_mse =
+                epoch_loss / static_cast<double>(train_ds.size());
             std::cout << "Epoch " << ep << "/" << epochs
                       << " | Train MSE: " << tr_mse;
             if (!val_ds.empty()) {
-                std::cout << " | Val MSE: "
-                          << eval_mse(val_ds, ft_w, ft_b, out_w, out_b);
+                std::cout << " | Val MSE: " << epoch_val_mse;
             } else {
                 std::cout << " | Val MSE: n/a";
             }
@@ -544,25 +573,46 @@ int main(int argc, char** argv) {
         }
     }
 
-    // Finalize SWA weights
+    // Finalize SWA weights and compare them against every epoch and the
+    // original warm start on the held-out split.
     if (swa_count > 0) {
-        float inv = 1.0f / static_cast<float>(swa_count);
+        const float inv = 1.0f / static_cast<float>(swa_count);
         for (auto& x : swa_ft_w) x *= inv;
         for (auto& x : swa_ft_b) x *= inv;
         for (auto& x : swa_out_w) x *= inv;
         for (auto& x : swa_out_b) x *= inv;
+
         std::cout << "SWA (" << swa_count << " epochs)";
         if (!val_ds.empty()) {
-            std::cout << " Val MSE: "
-                      << eval_mse(val_ds, swa_ft_w, swa_ft_b, swa_out_w, swa_out_b);
+            const double swa_val_mse =
+                eval_mse(val_ds, swa_ft_w, swa_ft_b, swa_out_w, swa_out_b);
+            std::cout << " Val MSE: " << swa_val_mse;
+            if (swa_val_mse < best_val_mse) {
+                best_val_mse = swa_val_mse;
+                best_epoch = -1;
+                best_checkpoint = "SWA";
+                best_ft_w = swa_ft_w;
+                best_ft_b = swa_ft_b;
+                best_out_w = swa_out_w;
+                best_out_b = swa_out_b;
+            }
         } else {
             std::cout << " Val MSE: n/a";
+            ft_w.swap(swa_ft_w);
+            ft_b.swap(swa_ft_b);
+            out_w.swap(swa_out_w);
+            out_b.swap(swa_out_b);
         }
         std::cout << "\n" << std::flush;
-        ft_w.swap(swa_ft_w);
-        ft_b.swap(swa_ft_b);
-        out_w.swap(swa_out_w);
-        out_b.swap(swa_out_b);
+    }
+
+    if (!val_ds.empty()) {
+        ft_w.swap(best_ft_w);
+        ft_b.swap(best_ft_b);
+        out_w.swap(best_out_w);
+        out_b.swap(best_out_b);
+        std::cout << "Selected validation checkpoint: " << best_checkpoint
+                  << " (MSE " << best_val_mse << ")\n" << std::flush;
     }
 
     nnue::Network qnet{};
