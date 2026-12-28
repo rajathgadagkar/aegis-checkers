@@ -10,6 +10,7 @@ import queue
 import random
 import re
 import shlex
+import statistics
 import subprocess
 import sys
 import threading
@@ -300,6 +301,93 @@ def summarize(results: Sequence[GameResult]) -> Summary:
     )
 
 
+
+def _parse_uci_search_info(line: str) -> dict[str, Any]:
+    """Extract useful numeric fields from a UCI info line."""
+    tokens = line.split()
+    result: dict[str, Any] = {}
+
+    numeric_fields = {
+        "depth": "depth",
+        "seldepth": "seldepth",
+        "nodes": "nodes",
+        "nps": "nps",
+        "time": "time_ms",
+        "multipv": "multipv",
+    }
+
+    i = 1
+    while i < len(tokens):
+        token = tokens[i]
+
+        if (token in numeric_fields or token.startswith("nmp_")) and i + 1 < len(tokens):
+            try:
+                key = numeric_fields.get(token, token)
+                result[key] = int(tokens[i + 1])
+            except ValueError:
+                pass
+            i += 2
+            continue
+
+        if token == "score" and i + 2 < len(tokens):
+            kind = tokens[i + 1]
+            try:
+                value = int(tokens[i + 2])
+                if kind == "cp":
+                    result["score_cp"] = value
+                elif kind == "mate":
+                    result["score_mate"] = value
+            except ValueError:
+                pass
+            i += 3
+            continue
+
+        i += 1
+
+    return result
+
+
+def _summarize_search_stats(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Calculate per-game search statistics for one engine."""
+    nodes = [r["nodes"] for r in rows if "nodes" in r]
+    depths = [r["depth"] for r in rows if "depth" in r]
+    seldepths = [r["seldepth"] for r in rows if "seldepth" in r]
+    nps_values = [r["nps"] for r in rows if "nps" in r]
+    times = [r["time_ms"] for r in rows if "time_ms" in r]
+    wall_times = [r["wall_time_ms"] for r in rows if "wall_time_ms" in r]
+
+    total_nodes = sum(nodes)
+    total_time = sum(times)
+
+    nmp_keys = {
+        key
+        for row in rows
+        for key in row
+        if key.startswith("nmp_")
+    }
+    nmp_totals = {
+        key: sum(int(row.get(key, 0)) for row in rows)
+        for key in sorted(nmp_keys)
+    }
+
+    return {
+        "searches": len(rows),
+        "searches_with_nodes": len(nodes),
+        "total_nodes": total_nodes,
+        "mean_nodes_per_move": round(statistics.mean(nodes), 2) if nodes else None,
+        "median_nodes_per_move": round(statistics.median(nodes), 2) if nodes else None,
+        "max_nodes_per_move": max(nodes) if nodes else None,
+        "mean_depth": round(statistics.mean(depths), 2) if depths else None,
+        "max_depth": max(depths) if depths else None,
+        "mean_seldepth": round(statistics.mean(seldepths), 2) if seldepths else None,
+        "mean_reported_nps": round(statistics.mean(nps_values), 2) if nps_values else None,
+        "mean_search_time_ms": round(statistics.mean(times), 2) if times else None,
+        "mean_wall_time_ms": round(statistics.mean(wall_times), 2) if wall_times else None,
+        "effective_nps": round(total_nodes * 1000 / total_time) if total_time > 0 else None,
+        "nmp_totals": nmp_totals,
+    }
+
+
 class EngineProcess:
     """Line-oriented UCI wrapper with bounded waits and EOF detection."""
 
@@ -316,6 +404,8 @@ class EngineProcess:
         self.engine_name: Optional[str] = None
         self.engine_author: Optional[str] = None
         self.startup_info: list[str] = []
+        self.game_search_stats: list[dict[str, Any]] = []
+        self.last_search_stats: dict[str, Any] = {}
         self._closed = False
         self._lines: queue.Queue[Optional[str]] = queue.Queue()
         self._write_lock = threading.Lock()
@@ -401,6 +491,8 @@ class EngineProcess:
         self._read_until(lambda line: line == "readyok", self.timeout, "readyok")
 
     def new_game(self) -> None:
+        self.game_search_stats.clear()
+        self.last_search_stats = {}
         self.send("ucinewgame")
         self.ready()
 
@@ -446,17 +538,85 @@ class EngineProcess:
         command = "position startpos"
         if moves:
             command += " moves " + " ".join(moves)
+
         self.send(command)
-        self.send(f"go nodes {nodes}" if nodes is not None else f"go movetime {movetime_ms}")
-        line = self._read_until(lambda item: item.startswith("bestmove "), self.timeout, "bestmove")
+
+        search_started = time.monotonic()
+        go_command = (
+            f"go nodes {nodes}"
+            if nodes is not None
+            else f"go movetime {movetime_ms}"
+        )
+        self.send(go_command)
+
+        # Preserve the deepest available MultiPV-1 information until bestmove.
+        best_info: dict[str, Any] = {}
+
+        while True:
+            remaining = self.timeout - (time.monotonic() - search_started)
+            if remaining <= 0:
+                raise EngineTimeout(
+                    f"{self.label} engine timed out waiting for bestmove"
+                )
+
+            try:
+                line = self._lines.get(timeout=remaining)
+            except queue.Empty as exc:
+                raise EngineTimeout(
+                    f"{self.label} engine timed out waiting for bestmove"
+                ) from exc
+
+            if line is None:
+                raise EngineExited(
+                    f"{self.label} engine closed stdout waiting for bestmove "
+                    f"(exit code {self.proc.poll()})"
+                )
+
+            if line.startswith("info "):
+                info = _parse_uci_search_info(line)
+
+                if info and info.get("multipv", 1) == 1:
+                    new_depth = info.get("depth", best_info.get("depth", -1))
+                    old_depth = best_info.get("depth", -1)
+
+                    if new_depth >= old_depth:
+                        best_info.update(info)
+
+                continue
+
+            if line.startswith("bestmove "):
+                break
+
         tokens = line.split()
         if len(tokens) < 2:
-            raise EngineProtocolError(f"{self.label} malformed bestmove line: {line!r}")
+            raise EngineProtocolError(
+                f"{self.label} malformed bestmove line: {line!r}"
+            )
+
         move = tokens[1]
+        wall_time_ms = round(
+            (time.monotonic() - search_started) * 1000.0, 3
+        )
+
+        search_record = {
+            "engine": self.label,
+            "ply": len(moves) + 1,
+            "move": move,
+            "wall_time_ms": wall_time_ms,
+            **best_info,
+        }
+
+        self.last_search_stats = search_record
+        self.game_search_stats.append(search_record)
+
         if move.lower() in {"none", "0000", "(none)"}:
             return "none"
+
         if not is_valid_pdn_move(move):
-            raise EngineProtocolError(f"{self.label} invalid PDN move token: {move!r}")
+            raise EngineProtocolError(
+                f"{self.label} invalid PDN move token: {move!r}"
+            )
+
         return move
 
     def close(self) -> None:
@@ -839,7 +999,27 @@ def run(args: argparse.Namespace) -> Optional[Summary]:
                         args.nodes, args.max_plies,
                     )
                     results.append(result)
-                    stream.write(json.dumps({"type": "game", **result.to_dict()}, sort_keys=True) + "\n")
+
+                    game_record = {
+                        "type": "game",
+                        **result.to_dict(),
+                        "search_stats": {
+                            "engine_a": {
+                                "summary": _summarize_search_stats(
+                                    engine_a.game_search_stats
+                                ),
+                                "moves": engine_a.game_search_stats,
+                            },
+                            "engine_b": {
+                                "summary": _summarize_search_stats(
+                                    engine_b.game_search_stats
+                                ),
+                                "moves": engine_b.game_search_stats,
+                            },
+                        },
+                    }
+
+                    stream.write(json.dumps(game_record, sort_keys=True) + "\n")
                     stream.flush()
                     print(
                         f"Pair {pair_index}/{args.pairs}, game {game_in_pair}/2: "

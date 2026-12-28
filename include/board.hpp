@@ -18,6 +18,7 @@ struct UndoState {
     uint64_t king_hash;
     int quiet_plies;
     Color side;
+    int repetition_floor;
 };
 
 class Board {
@@ -85,6 +86,10 @@ private:
 
     std::vector<UndoState> history_;
     int history_len_ = 0;
+
+    // History indices at or below this boundary cannot be used for
+    // repetition detection. -1 means there is no null-move boundary.
+    int repetition_floor_ = -1;
 };
 
 } // namespace checkers

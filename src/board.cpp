@@ -22,6 +22,7 @@ void Board::set_startpos() {
     quiet_plies_ = 0;
     history_.clear();
     history_len_ = 0;
+    repetition_floor_ = -1;
     recompute_hashes();
 }
 
@@ -34,6 +35,7 @@ void Board::set_raw(Bitboard black_pieces, Bitboard white_pieces, Bitboard kings
     quiet_plies_ = quiet_plies;
     history_.clear();
     history_len_ = 0;
+    repetition_floor_ = -1;
     recompute_hashes();
 }
 
@@ -161,6 +163,7 @@ bool Board::set_fen(const std::string& fen_raw) {
     quiet_plies_ = std::max(0, new_quiet);
     history_.clear();
     history_len_ = 0;
+    repetition_floor_ = -1;
     recompute_hashes();
     return true;
 }
@@ -225,7 +228,7 @@ std::string Board::to_ascii() const {
 
 void Board::make_move(const Move& m) {
     history_.push_back(UndoState{
-        bp_, wp_, kings_, hash_, man_hash_, king_hash_, quiet_plies_, side_
+        bp_, wp_, kings_, hash_, man_hash_, king_hash_, quiet_plies_, side_, repetition_floor_
     });
     history_len_ = static_cast<int>(history_.size());
 
@@ -308,13 +311,19 @@ void Board::unmake_move() {
     king_hash_ = st.king_hash;
     quiet_plies_ = st.quiet_plies;
     side_ = st.side;
+    repetition_floor_ = st.repetition_floor;
 }
 
 void Board::make_null_move() {
     history_.push_back(UndoState{
-        bp_, wp_, kings_, hash_, man_hash_, king_hash_, quiet_plies_, side_
+        bp_, wp_, kings_, hash_, man_hash_, king_hash_, quiet_plies_, side_, repetition_floor_
     });
     history_len_ = static_cast<int>(history_.size());
+
+    // The null-derived position and all earlier history are outside the
+    // legal repetition timeline of this artificial search branch.
+    repetition_floor_ = history_len_;
+
     side_ = ~side_;
     hash_ ^= zobrist::SIDE_KEY;
     quiet_plies_ = 0;
@@ -330,6 +339,10 @@ bool Board::is_repetition(int search_ply) const {
     int count = 0;
     int search_start = history_len_ - search_ply;
     for (int i = history_len_ - 2; i >= history_len_ - lookback; i -= 2) {
+        // Do not compare against positions before or at an artificial
+        // null-move boundary. Repetitions after the boundary remain valid.
+        if (i <= repetition_floor_) continue;
+
         if (history_[i].hash == hash_) {
             ++count;
             // Inside the search tree, 2-fold repetition is treated as a draw immediately

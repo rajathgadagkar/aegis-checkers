@@ -6,6 +6,7 @@
 #include "tt.hpp"
 #include "types.hpp"
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -71,6 +72,8 @@ public:
     void set_threads(int threads);
     void set_multipv(int n);
     void set_rule40(bool enabled);
+    void set_null_move_pruning(bool enabled);
+    void set_verify_all_null_move_pruning(bool enabled);
     void set_move_overhead(int ms);
     void set_info_callback(InfoCallback cb);
     void clear_tt();
@@ -92,6 +95,74 @@ private:
     // recursion depth rather than search ply.
     static constexpr int MAX_SEARCH_FRAMES = 2 * MAX_PLY + 8;
 
+    enum NMPEvent : std::size_t {
+        NMP_ATTEMPTS = 0,
+        NMP_FAIL_HIGHS,
+        NMP_CUTOFFS,
+        NMP_VERIFICATION_SEARCHES,
+        NMP_VERIFICATION_PASSES,
+        NMP_VERIFICATION_REJECTS,
+        NMP_EVENT_COUNT
+    };
+
+    static constexpr std::size_t NMP_BUCKET_COUNT = 5;
+
+    struct NMPBucket {
+        std::array<std::atomic<uint64_t>, NMP_EVENT_COUNT> counts{};
+
+        NMPBucket() {
+            reset();
+        }
+
+        void reset() {
+            for (auto& count : counts) {
+                count.store(0, std::memory_order_relaxed);
+            }
+        }
+    };
+
+    struct NMPStats {
+        NMPBucket total{};
+        std::array<NMPBucket, NMP_BUCKET_COUNT> by_depth{};
+        std::array<NMPBucket, NMP_BUCKET_COUNT> by_piece_count{};
+
+        static std::size_t depth_bucket(int depth) {
+            if (depth <= 6) return 0;
+            if (depth <= 9) return 1;
+            if (depth <= 13) return 2;
+            if (depth <= 19) return 3;
+            return 4;
+        }
+
+        static std::size_t material_bucket(int pieces) {
+            if (pieces <= 8) return 0;
+            if (pieces <= 12) return 1;
+            if (pieces <= 16) return 2;
+            if (pieces <= 20) return 3;
+            return 4;
+        }
+
+        void reset() {
+            total.reset();
+            for (auto& bucket : by_depth) bucket.reset();
+            for (auto& bucket : by_piece_count) bucket.reset();
+        }
+
+        void record(NMPEvent event, int depth, int pieces) {
+            const auto index = static_cast<std::size_t>(event);
+
+            total.counts[index].fetch_add(
+                1, std::memory_order_relaxed
+            );
+            by_depth[depth_bucket(depth)].counts[index].fetch_add(
+                1, std::memory_order_relaxed
+            );
+            by_piece_count[material_bucket(pieces)].counts[index].fetch_add(
+                1, std::memory_order_relaxed
+            );
+        }
+    };
+
     struct Worker {
         struct SearchFrame {
             MoveList moves{};
@@ -106,6 +177,7 @@ private:
         int id = 0;
         std::atomic<uint64_t> nodes{0};
         std::atomic<uint64_t> tbhits{0};
+        NMPStats nmp_stats{};
         int seldepth = 0;
 
         Move killers[MAX_PLY][2]{};
@@ -155,6 +227,8 @@ private:
     int num_threads_ = 1;
     int multipv_ = 1;
     bool rule40_ = true;
+    bool use_null_move_pruning_ = false;
+    bool verify_all_null_move_pruning_ = false;
     int move_overhead_ms_ = 25;
     InfoCallback info_cb_;
 

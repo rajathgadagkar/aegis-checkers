@@ -227,22 +227,35 @@ inline int32_t screlu_dot_dual(const int16_t* stm_acc, const int16_t* opp_acc,
 #elif defined(__ARM_NEON) || defined(__aarch64__)
     const int16x8_t zero = vdupq_n_s16(0);
     const int16x8_t qa   = vdupq_n_s16(static_cast<int16_t>(QA));
+
+    // Four independent accumulation chains reduce serial dependencies.
     int32x4_t sum0 = vdupq_n_s32(0);
     int32x4_t sum1 = vdupq_n_s32(0);
+    int32x4_t sum2 = vdupq_n_s32(0);
+    int32x4_t sum3 = vdupq_n_s32(0);
+
     for (int i = 0; i < hid; i += 8) {
-        int16x8_t v0  = vminq_s16(vmaxq_s16(vld1q_s16(stm_acc + i), zero), qa);
+        int16x8_t v0 = vminq_s16(
+            vmaxq_s16(vld1q_s16(stm_acc + i), zero), qa);
         int16x8_t wt0 = vld1q_s16(ow + i);
         int16x8_t vw0 = vmulq_s16(v0, wt0);
+
         sum0 = vmlal_s16(sum0, vget_low_s16(v0), vget_low_s16(vw0));
         sum1 = vmlal_s16(sum1, vget_high_s16(v0), vget_high_s16(vw0));
 
-        int16x8_t v1  = vminq_s16(vmaxq_s16(vld1q_s16(opp_acc + i), zero), qa);
+        int16x8_t v1 = vminq_s16(
+            vmaxq_s16(vld1q_s16(opp_acc + i), zero), qa);
         int16x8_t wt1 = vld1q_s16(ow_opp + i);
         int16x8_t vw1 = vmulq_s16(v1, wt1);
-        sum0 = vmlal_s16(sum0, vget_low_s16(v1), vget_low_s16(vw1));
-        sum1 = vmlal_s16(sum1, vget_high_s16(v1), vget_high_s16(vw1));
+
+        sum2 = vmlal_s16(sum2, vget_low_s16(v1), vget_low_s16(vw1));
+        sum3 = vmlal_s16(sum3, vget_high_s16(v1), vget_high_s16(vw1));
     }
-    int32x4_t tot = vaddq_s32(sum0, sum1);
+
+    int32x4_t tot = vaddq_s32(
+        vaddq_s32(sum0, sum1),
+        vaddq_s32(sum2, sum3));
+
     return vgetq_lane_s32(tot, 0) + vgetq_lane_s32(tot, 1) +
            vgetq_lane_s32(tot, 2) + vgetq_lane_s32(tot, 3);
 #elif defined(__wasm_simd128__)

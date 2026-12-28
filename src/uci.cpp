@@ -86,6 +86,8 @@ void UCIEngine::handle_command(const std::string& line) {
         println("option name Threads type spin default 1 min 1 max 64");
         println("option name MultiPV type spin default 1 min 1 max 64");
         println("option name UseNNUE type check default true");
+        println("option name UseNullMovePruning type check default false");
+        println("option name VerifyAllNullMovePruning type check default false");
         println("option name EvalFile type string default networks/aegis-ck-v5.nnue");
         println("option name OwnBook type check default true");
         println("option name BookBestMove type check default false");
@@ -237,6 +239,12 @@ void UCIEngine::handle_setoption(const std::string& args) {
         try { searcher_.set_multipv(std::stoi(value)); } catch (...) {}
     } else if (name == "UseNNUE") {
         nnue::set_enabled(value == "true" || value == "1");
+    } else if (name == "UseNullMovePruning") {
+        searcher_.set_null_move_pruning(value == "true" || value == "1");
+    } else if (name == "VerifyAllNullMovePruning") {
+        searcher_.set_verify_all_null_move_pruning(
+            value == "true" || value == "1"
+        );
     } else if (name == "EvalFile") {
         if (nnue::load_network(value, false)) {
             println("info string Loaded NNUE: " + value);
