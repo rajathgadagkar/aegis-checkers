@@ -131,6 +131,10 @@ void Searcher::set_null_move_pruning(bool enabled) {
 void Searcher::set_verify_all_null_move_pruning(bool enabled) {
     verify_all_null_move_pruning_ = enabled;
 }
+
+void Searcher::set_nmp_diagnostics_enabled(bool enabled) {
+    nmp_diagnostics_enabled_ = enabled;
+}
 void Searcher::set_move_overhead(int ms) { move_overhead_ms_ = std::clamp(ms, 0, 5000); }
 void Searcher::set_info_callback(InfoCallback cb) { info_cb_ = std::move(cb); }
 void Searcher::clear_tt() { tt_.clear(); }
@@ -435,7 +439,9 @@ int Searcher::negamax(Worker& w, Board& b, int depth, int alpha, int beta, int p
         !is_pv && !in_capture && !has_excluded && allow_null &&
         depth >= 5 && eval >= beta && b.man_count(us) >= 5 &&
         std::abs(beta) < SCORE_TB_WIN_IN_MAX) {
-        w.nmp_stats.record(NMP_ATTEMPTS, depth, b.piece_count());
+        if (nmp_diagnostics_enabled_) {
+            w.nmp_stats.record(NMP_ATTEMPTS, depth, b.piece_count());
+        }
         int R = 2 + depth / 4 + std::min(2, (eval - beta) / 180);
         w.move_stack[ply] = Move::null_move();
         w.pt_stack[ply] = MAN;
@@ -448,31 +454,43 @@ int Searcher::negamax(Worker& w, Board& b, int depth, int alpha, int beta, int p
         if (should_stop()) return 0;
 
         if (nsc >= beta) {
-            w.nmp_stats.record(NMP_FAIL_HIGHS, depth, b.piece_count());
+            if (nmp_diagnostics_enabled_) {
+                w.nmp_stats.record(NMP_FAIL_HIGHS, depth, b.piece_count());
+            }
             if (nsc >= SCORE_TB_WIN_IN_MAX) nsc = beta;
             if (depth < 10 && !verify_all_null_move_pruning_) {
-                w.nmp_stats.record(NMP_CUTOFFS, depth, b.piece_count());
+                if (nmp_diagnostics_enabled_) {
+                    w.nmp_stats.record(NMP_CUTOFFS, depth, b.piece_count());
+                }
                 return nsc;
             }
             // Null-move verification search at high depth
-            w.nmp_stats.record(
+            if (nmp_diagnostics_enabled_) {
+                w.nmp_stats.record(
                 NMP_VERIFICATION_SEARCHES, depth, b.piece_count()
             );
+            }
             int vsc = negamax(w, b, depth - R, beta - 1, beta, ply, false, false,
                                nullptr, Move::null_move(), stack_depth + 1);
             if (should_stop()) return 0;
             if (vsc >= beta) {
-                w.nmp_stats.record(
+                if (nmp_diagnostics_enabled_) {
+                    w.nmp_stats.record(
                     NMP_VERIFICATION_PASSES, depth, b.piece_count()
                 );
-                w.nmp_stats.record(
+                }
+                if (nmp_diagnostics_enabled_) {
+                    w.nmp_stats.record(
                     NMP_CUTOFFS, depth, b.piece_count()
                 );
+                }
                 return nsc;
             }
-            w.nmp_stats.record(
+            if (nmp_diagnostics_enabled_) {
+                w.nmp_stats.record(
                 NMP_VERIFICATION_REJECTS, depth, b.piece_count()
             );
+            }
         }
     }
 
@@ -867,7 +885,9 @@ SearchResult Searcher::search(Board& root, const SearchLimits& limits) {
     start_time_ = std::chrono::steady_clock::now();
     stop_flag_.store(false, std::memory_order_relaxed);
     tt_.new_search();
-    for (auto& wp : workers_) wp->nmp_stats.reset();
+    if (nmp_diagnostics_enabled_) {
+        for (auto& wp : workers_) wp->nmp_stats.reset();
+    }
 
     MoveList root_moves;
     generate_moves(root, root_moves);
@@ -1075,7 +1095,7 @@ SearchResult Searcher::search(Board& root, const SearchLimits& limits) {
                 }
 
                 // MultiPV-1 diagnostics, aggregated across all workers.
-                if (i == 0) {
+                if (i == 0 && nmp_diagnostics_enabled_) {
                     static constexpr const char* event_names[] = {
                         "attempts",
                         "fail_highs",
