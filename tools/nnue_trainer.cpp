@@ -84,9 +84,13 @@ int main(int argc, char** argv) {
         std::cerr << "Error: learning rate must be finite and positive, and --wdl must be in [0, 1].\n";
         return 1;
     }
+    const bool output_is_loaded_dataset =
+        std::find(load_data.begin(), load_data.end(), out_path) != load_data.end();
     if (out_path.empty() || (!selfplay_net.empty() && out_path == selfplay_net) ||
-        (!init_net.empty() && out_path == init_net)) {
-        std::cerr << "Error: output path must be non-empty and must not overwrite the teacher or warm-start network.\n";
+        (!init_net.empty() && out_path == init_net) ||
+        (!save_data.empty() && out_path == save_data) || output_is_loaded_dataset ||
+        (!save_data.empty() && (save_data == selfplay_net || save_data == init_net))) {
+        std::cerr << "Error: output/sample paths must not overwrite the teacher, warm-start network, or an input dataset.\n";
         return 1;
     }
 
@@ -222,6 +226,7 @@ int main(int argc, char** argv) {
         const Bitboard occupancy = smp.bp | smp.wp;
         return (smp.bp & smp.wp) == 0 &&
                (smp.kings & ~occupancy) == 0 &&
+               popcount(occupancy) <= 24 &&
                (smp.side == BLACK || smp.side == WHITE) &&
                smp.score > -2000 && smp.score < 2000 &&
                smp.result >= -1 && smp.result <= 1;
