@@ -36,6 +36,17 @@ jobs:
       - name: Run CTest unit, perft & TB suite
         run: ctest --test-dir build -C Release --output-on-failure
 
+      - name: NNUE trainer end-to-end smoke test
+        shell: bash
+        run: |
+          if [ -x ./build/Release/aegis-nnue-trainer.exe ]; then
+            TRAINER=./build/Release/aegis-nnue-trainer.exe
+          else
+            TRAINER=./build/aegis-nnue-trainer
+          fi
+          "$TRAINER" --games 20 --depth 1 --epochs 1 --threads 1 --hidden 128 --seed 314159 --out build/nnue-trainer-smoke.nnue
+          test -s build/nnue-trainer-smoke.nnue
+
       - name: Run benchmark & UCI smoke test
         shell: bash
         run: |
