@@ -74,6 +74,7 @@ public:
     void set_rule40(bool enabled);
     void set_null_move_pruning(bool enabled);
     void set_verify_all_null_move_pruning(bool enabled);
+    void set_nmp_diagnostics_enabled(bool enabled);
     void set_move_overhead(int ms);
     void set_info_callback(InfoCallback cb);
     void clear_tt();
@@ -229,6 +230,7 @@ private:
     bool rule40_ = true;
     bool use_null_move_pruning_ = false;
     bool verify_all_null_move_pruning_ = false;
+    bool nmp_diagnostics_enabled_ = false;
     int move_overhead_ms_ = 25;
     InfoCallback info_cb_;
 
