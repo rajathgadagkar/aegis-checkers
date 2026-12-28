@@ -413,7 +413,6 @@ int main(int argc, char** argv) {
     // merely because training loss continued to decrease.
     std::vector<float> best_ft_w, best_ft_b, best_out_w, best_out_b;
     double best_val_mse = std::numeric_limits<double>::infinity();
-    int best_epoch = 0; // 0 denotes the initial/warm-start weights; -1 denotes SWA.
     std::string best_checkpoint = init_net.empty() ? "initial weights" : "warm start";
     if (!val_ds.empty()) {
         best_val_mse = eval_mse(val_ds, ft_w, ft_b, out_w, out_b);
@@ -551,7 +550,6 @@ int main(int argc, char** argv) {
             : eval_mse(val_ds, ft_w, ft_b, out_w, out_b);
         if (!val_ds.empty() && epoch_val_mse < best_val_mse) {
             best_val_mse = epoch_val_mse;
-            best_epoch = ep;
             best_checkpoint = "epoch " + std::to_string(ep);
             best_ft_w = ft_w;
             best_ft_b = ft_b;
@@ -589,7 +587,6 @@ int main(int argc, char** argv) {
             std::cout << " Val MSE: " << swa_val_mse;
             if (swa_val_mse < best_val_mse) {
                 best_val_mse = swa_val_mse;
-                best_epoch = -1;
                 best_checkpoint = "SWA";
                 best_ft_w = swa_ft_w;
                 best_ft_b = swa_ft_b;
