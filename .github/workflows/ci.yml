@@ -49,6 +49,35 @@ jobs:
           test -s build/nnue-trainer-smoke.data
           "$TRAINER" --games 0 --depth 1 --epochs 1 --threads 1 --hidden 128 --seed 271828 --load-data build/nnue-trainer-smoke.data --out build/nnue-trainer-reload-smoke.nnue
           test -s build/nnue-trainer-reload-smoke.nnue
+          "$TRAINER" --selfplay-net networks/aegis-ck-v5.nnue --init networks/aegis-ck-v5.nnue --games 40 --depth 1 --epochs 4 --threads 1 --hidden 256 --lr 0.003 --seed 161803 --out build/nnue-best-checkpoint-smoke.nnue 2>&1 | tee build/nnue-best-checkpoint-smoke.log
+          test -s build/nnue-best-checkpoint-smoke.nnue
+          python - <<'PY'
+          import math
+          import re
+          from pathlib import Path
+
+          log = Path("build/nnue-best-checkpoint-smoke.log").read_text()
+          baseline = re.search(
+              r"Warm-started from .*?\\(val MSE ([0-9.eE+-]+)\\)", log
+          )
+          selected = re.search(
+              r"Selected validation checkpoint: .*?\\(MSE ([0-9.eE+-]+)\\)", log
+          )
+          if baseline is None or selected is None:
+              raise SystemExit("trainer did not report baseline and selected validation MSE")
+          baseline_mse = float(baseline.group(1))
+          selected_mse = float(selected.group(1))
+          if not math.isfinite(baseline_mse) or not math.isfinite(selected_mse):
+              raise SystemExit("trainer reported a non-finite validation MSE")
+          if selected_mse > baseline_mse + 1e-12:
+              raise SystemExit(
+                  f"selected checkpoint regressed: {selected_mse} > warm start {baseline_mse}"
+              )
+          print(
+              f"Best-checkpoint regression passed: selected {selected_mse:.8f} "
+              f"<= warm start {baseline_mse:.8f}"
+          )
+          PY
 
       - name: Run benchmark & UCI smoke test
         shell: bash
