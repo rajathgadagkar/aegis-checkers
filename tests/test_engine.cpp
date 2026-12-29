@@ -220,7 +220,7 @@ int main() {
         // Black has five men, satisfying the null-move material guard.
         Board synthetic;
         const bool loaded =
-            synthetic.set_fen("B:WK23:B1,2,3,4,5,K10");
+            synthetic.set_fen("B:W1,2,3,29,30:B1,2,3,4,5,K10");
         CHECK(loaded, "parse null-move repetition test position");
 
         if (loaded) {
@@ -280,7 +280,7 @@ int main() {
         // A repetition reached only through legal moves must still count.
         Board legal;
         const bool legal_loaded =
-            legal.set_fen("B:WK23:B1,2,3,4,5,K10");
+            legal.set_fen("B:W1,2,3,29,30:B1,2,3,4,5,K10");
         CHECK(legal_loaded, "parse legal repetition position");
         if (legal_loaded) {
             int made = 0;
