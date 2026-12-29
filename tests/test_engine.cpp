@@ -237,6 +237,14 @@ int main() {
             CHECK(synthetic.side_to_move() == WHITE,
                   "null move switches side to move");
 
+            // A nested null boundary must restore the outer boundary on undo.
+            synthetic.make_null_move();
+            CHECK(synthetic.side_to_move() == BLACK,
+                  "nested null move switches side to move back");
+            synthetic.unmake_null_move();
+            CHECK(synthetic.side_to_move() == WHITE,
+                  "nested null undo restores outer null position");
+
             int made = 0;
             for (const char* pdn : cycle) {
                 Move move;
