@@ -179,17 +179,38 @@ void Searcher::emit_info(const std::string& line) const {
 }
 
 void Searcher::check_time(Worker& w) {
+    // UCI node limits apply to the aggregate Lazy SMP workload, not only
+    // the primary worker. Poll periodically to avoid a contended increment
+    // or a full worker scan on every searched node.
+    if (node_limit_ > 0) {
+        const uint64_t local_nodes = w.nodes.load(std::memory_order_relaxed);
+        uint64_t poll_stride = node_limit_ /
+            (static_cast<uint64_t>(num_threads_) * 32);
+        poll_stride = std::clamp<uint64_t>(poll_stride, 1, 64);
+
+        if ((local_nodes % poll_stride) == 0) {
+            uint64_t total_nodes = 0;
+            for (const auto& worker : workers_) {
+                total_nodes += worker->nodes.load(std::memory_order_relaxed);
+            }
+            if (total_nodes >= node_limit_) {
+                stop_flag_.store(true, std::memory_order_relaxed);
+                return;
+            }
+        }
+    }
+
+    // Wall-clock time remains owned by the primary worker.
     if (w.id != 0) return;
-    uint64_t n = w.nodes.load(std::memory_order_relaxed);
+    const uint64_t n = w.nodes.load(std::memory_order_relaxed);
     if ((n & 2047u) != 0) return;
 
-    if (node_limit_ > 0 && n >= node_limit_) {
-        stop_flag_.store(true, std::memory_order_relaxed);
-        return;
-    }
     if (hard_limit_ms_ > 0) {
-        auto now = std::chrono::steady_clock::now();
-        int64_t elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(now - start_time_).count();
+        const auto now = std::chrono::steady_clock::now();
+        const int64_t elapsed =
+            std::chrono::duration_cast<std::chrono::milliseconds>(
+                now - start_time_
+            ).count();
         if (elapsed >= hard_limit_ms_) {
             stop_flag_.store(true, std::memory_order_relaxed);
         }
@@ -939,6 +960,14 @@ SearchResult Searcher::search(Board& root, const SearchLimits& limits) {
     std::memset(main_w.root_nodes, 0, sizeof(main_w.root_nodes));
     main_w.root_tb_fighting = (res.root_tb == tb::WDL_DRAW || res.root_tb == tb::WDL_LOSS);
     main_w.acc_stack.reset_root(root);
+
+    // Clear previous-search helper counts before waking the SMP pool. The
+    // aggregate node-limit poll may inspect every worker as soon as the
+    // main search starts.
+    for (std::size_t i = 1; i < workers_.size(); ++i) {
+        workers_[i]->nodes.store(0, std::memory_order_relaxed);
+        workers_[i]->tbhits.store(0, std::memory_order_relaxed);
+    }
 
     const int max_d = std::clamp(limits.max_depth, 1, MAX_PLY - 2);
     const int k_pv = std::min(multipv_, root_moves.count);

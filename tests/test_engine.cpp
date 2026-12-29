@@ -267,6 +267,34 @@ int main() {
         CHECK(r.depth == 8, "search reached depth 8");
         CHECK(r.nodes > 100, "search visited nodes");
 
+        // Node limits cover aggregate Lazy SMP work, not just the primary
+        // search worker. The tolerance accounts for periodic stop polling.
+        {
+            constexpr uint64_t node_budget = 20000;
+            constexpr int worker_count = 2;
+            Searcher limited(8, worker_count);
+            SearchLimits node_limits;
+            node_limits.max_depth = 48;
+            node_limits.max_nodes = node_budget;
+            node_limits.silent = true;
+
+            const SearchResult limited_result =
+                limited.search(b, node_limits);
+
+            uint64_t poll_stride =
+                node_budget / (static_cast<uint64_t>(worker_count) * 32);
+            if (poll_stride < 1) poll_stride = 1;
+            if (poll_stride > 64) poll_stride = 64;
+            const uint64_t tolerance =
+                static_cast<uint64_t>(worker_count) *
+                    (poll_stride + 4) + 32;
+
+            CHECK(limited_result.nodes >= node_budget,
+                  "Lazy SMP node-limited search reaches its aggregate budget");
+            CHECK(limited_result.nodes <= node_budget + tolerance,
+                  "Lazy SMP node-limited search stays close to its aggregate budget");
+        }
+
         // Multi-PV
         s.set_threads(1);
         s.set_multipv(3);
