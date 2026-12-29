@@ -213,6 +213,10 @@ int main() {
 
     // Repetition history must not cross an artificial null-move boundary.
     {
+        const char* cycle[] = {
+            "23-18", "10-6", "18-23", "6-10"
+        };
+
         Board synthetic;
         const bool loaded =
             synthetic.set_fen("B:WK23:B1,2,3,4,5,K10");
@@ -231,17 +235,46 @@ int main() {
             CHECK(synthetic.side_to_move() == WHITE,
                   "null move switches side to move");
 
-            // No pre-null position is part of this artificial branch.
-            CHECK(!synthetic.is_repetition(1),
-                  "pre-null position is excluded from repetition history");
+            int null_branch_moves = 0;
+            for (const char* pdn : cycle) {
+                Move move;
+                if (!synthetic.parse_move(pdn, move)) {
+                    CHECK(false, "null-branch repetition cycle is legal");
+                    break;
+                }
+                synthetic.make_move(move);
+                ++null_branch_moves;
+            }
+            CHECK(null_branch_moves == 4,
+                  "null-branch repetition cycle returns to its synthetic root");
 
+            if (null_branch_moves == 4) {
+                // This matches the synthetic root saved immediately after the
+                // null move. It must not count as a real repetition.
+                CHECK(!synthetic.is_repetition(5),
+                      "null-derived root is excluded from repetition detection");
+
+                Move next;
+                CHECK(synthetic.parse_move("23-18", next),
+                      "a legal continuation exists inside the null branch");
+                if (synthetic.parse_move("23-18", next)) {
+                    synthetic.make_move(next);
+                    CHECK(synthetic.is_repetition(6),
+                          "genuine repetition inside null branch is still detected");
+                    synthetic.unmake_move();
+                }
+            }
+
+            while (synthetic.game_ply() > original_ply) {
+                synthetic.unmake_move();
+            }
             synthetic.unmake_null_move();
             CHECK(synthetic.hash() == original_hash,
-                  "null undo restores original hash");
+                  "null-branch undos restore original hash");
             CHECK(synthetic.game_ply() == original_ply,
-                  "null undo restores original history length");
+                  "null-branch undos restore original history length");
 
-            // Nested null moves must restore the outer boundary as well.
+            // A nested null move must restore the enclosing boundary.
             synthetic.make_null_move();
             synthetic.make_null_move();
             CHECK(synthetic.side_to_move() == BLACK,
@@ -249,25 +282,24 @@ int main() {
             synthetic.unmake_null_move();
             CHECK(synthetic.side_to_move() == WHITE,
                   "nested null undo restores outer null position");
-            CHECK(!synthetic.is_repetition(1),
-                  "outer boundary remains active after nested null undo");
             synthetic.unmake_null_move();
             CHECK(synthetic.hash() == original_hash,
                   "nested null undos restore original hash");
         }
 
-        // The same kind of position reached through only legal moves must
-        // continue to use the existing search/game repetition rules.
+        // A normal legal cycle must retain the engine's search twofold and
+        // game threefold semantics. Use a fixture with an actually legal
+        // four-ply king cycle rather than assuming moves on a crowded board.
         Board legal;
         const bool legal_loaded =
             legal.set_fen("B:WK23:B1,2,3,4,5,K10");
         CHECK(legal_loaded, "parse legal repetition position");
         if (legal_loaded) {
-            const char* cycle[] = {
+            const char* legal_cycle[] = {
                 "23-18", "10-6", "18-23", "6-10"
             };
             int made = 0;
-            for (const char* pdn : cycle) {
+            for (const char* pdn : legal_cycle) {
                 Move move;
                 if (!legal.parse_move(pdn, move)) {
                     CHECK(false, "ordinary repetition cycle is legal");
@@ -284,7 +316,7 @@ int main() {
                       "ordinary search twofold repetition is detected");
 
                 int second_cycle = 0;
-                for (const char* pdn : cycle) {
+                for (const char* pdn : legal_cycle) {
                     Move move;
                     if (!legal.parse_move(pdn, move)) {
                         CHECK(false, "second ordinary repetition cycle is legal");
@@ -300,6 +332,18 @@ int main() {
                 }
             }
         }
+
+        // Loading an unrelated position must discard any active null boundary.
+        Board reset;
+        reset.make_null_move();
+        reset.set_raw(BB_BLACK_START, BB_WHITE_START, 0, BLACK, 0);
+        CHECK(!reset.is_repetition(0),
+              "set_raw clears the artificial repetition boundary");
+        reset.make_null_move();
+        CHECK(reset.set_fen("B:W21,22:B1,2"),
+              "set_fen loads a position after a null move");
+        CHECK(reset.game_ply() == 0,
+              "set_fen clears null-move history and boundary");
     }
 
     // 8. Exact Retrograde Tablebase verification
