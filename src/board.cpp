@@ -335,7 +335,7 @@ bool Board::is_repetition(int search_ply) const {
     int count = 0;
     int search_start = history_len_ - search_ply;
     for (int i = history_len_ - 2; i >= history_len_ - lookback; i -= 2) {
-        if (i <= repetition_floor_) continue;
+        if (i < repetition_floor_) continue;
         if (history_[i].hash == hash_) {
             ++count;
             // Inside the search tree, 2-fold repetition is treated as a draw immediately
