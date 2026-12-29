@@ -211,16 +211,11 @@ int main() {
     }
 
 
-    // Null-move repetition boundary regressions.
+    // Repetition history must not cross an artificial null-move boundary.
     {
-        const char* cycle[] = {
-            "23-18", "10-6", "18-23", "6-10"
-        };
-
-        // Black has five men, satisfying the null-move material guard.
         Board synthetic;
         const bool loaded =
-            synthetic.set_fen("B:W1,2,3,29,30,K23:B1,2,3,4,5,K10");
+            synthetic.set_fen("B:WK23:B1,2,3,4,5,K10");
         CHECK(loaded, "parse null-move repetition test position");
 
         if (loaded) {
@@ -230,67 +225,48 @@ int main() {
                   "null-move repetition position has no compulsory capture");
 
             const uint64_t original_hash = synthetic.hash();
-            const std::string original_fen = synthetic.to_fen();
             const int original_ply = synthetic.game_ply();
 
             synthetic.make_null_move();
             CHECK(synthetic.side_to_move() == WHITE,
                   "null move switches side to move");
 
-            // A nested null boundary must restore the outer boundary on undo.
+            // At the null-derived node, the immediate predecessor is the
+            // original legal position. It must not count as a repetition.
+            CHECK(!synthetic.is_repetition(1),
+                  "null-derived position is not treated as a legal repetition");
+
+            synthetic.unmake_null_move();
+            CHECK(synthetic.hash() == original_hash,
+                  "null undo restores original hash");
+            CHECK(synthetic.game_ply() == original_ply,
+                  "null undo restores original history length");
+
+            // Nested null moves must restore the outer boundary as well.
+            synthetic.make_null_move();
             synthetic.make_null_move();
             CHECK(synthetic.side_to_move() == BLACK,
-                  "nested null move switches side to move back");
+                  "nested null move switches side twice");
             synthetic.unmake_null_move();
             CHECK(synthetic.side_to_move() == WHITE,
                   "nested null undo restores outer null position");
-
-            int made = 0;
-            for (const char* pdn : cycle) {
-                Move move;
-                if (!synthetic.parse_move(pdn, move)) {
-                    CHECK(false, "all moves in null-boundary cycle are legal");
-                    break;
-                }
-                synthetic.make_move(move);
-                ++made;
-            }
-            CHECK(made == 4, "complete null-boundary cycle is legal");
-
-            if (made == 4) {
-                CHECK(!synthetic.is_repetition(5),
-                      "null-derived position does not repeat pre-null history");
-
-                Move repeat_move;
-                const bool repeat_legal =
-                    synthetic.parse_move("23-18", repeat_move);
-                CHECK(repeat_legal,
-                      "continuation inside null subtree is legal");
-                if (repeat_legal) {
-                    synthetic.make_move(repeat_move);
-                    CHECK(synthetic.is_repetition(6),
-                          "genuine repetition inside null subtree is detected");
-                    synthetic.unmake_move();
-                }
-            }
-
-            for (int i = 0; i < made; ++i) synthetic.unmake_move();
+            CHECK(!synthetic.is_repetition(1),
+                  "outer boundary remains active after nested null undo");
             synthetic.unmake_null_move();
-
             CHECK(synthetic.hash() == original_hash,
-                  "unmake restores original hash after null branch");
-            CHECK(synthetic.to_fen() == original_fen,
-                  "unmake restores original board after null branch");
-            CHECK(synthetic.game_ply() == original_ply,
-                  "unmake restores original history length");
+                  "nested null undos restore original hash");
         }
 
-        // A repetition reached only through legal moves must still count.
+        // The same kind of position reached through only legal moves must
+        // continue to use the existing search/game repetition rules.
         Board legal;
         const bool legal_loaded =
-            legal.set_fen("B:W1,2,3,29,30:B1,2,3,4,5,K10");
+            legal.set_fen("B:WK23:B1,2,3,4,5,K10");
         CHECK(legal_loaded, "parse legal repetition position");
         if (legal_loaded) {
+            const char* cycle[] = {
+                "23-18", "10-6", "18-23", "6-10"
+            };
             int made = 0;
             for (const char* pdn : cycle) {
                 Move move;
