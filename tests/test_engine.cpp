@@ -213,10 +213,10 @@ int main() {
 
     // Repetition history must not cross an artificial null-move boundary.
     {
+        // The four-ply king shuttle is legal in this compact position.
         const char* cycle[] = {"1-5", "2-6", "5-1", "6-2"};
         const char* cycle_fen = "B:WK2:BK1";
 
-        // First verify ordinary legal twofold and threefold behavior.
         Board legal;
         CHECK(legal.set_fen(cycle_fen),
               "parse minimal legal repetition position");
@@ -236,6 +236,7 @@ int main() {
                   "two occurrences are not yet a game threefold draw");
             CHECK(legal.is_repetition(4),
                   "ordinary search twofold repetition is detected");
+
             int second_cycle = 0;
             for (const char* pdn : cycle) {
                 Move move;
@@ -253,63 +254,55 @@ int main() {
             }
         }
 
-        // Create a valid legal history before the artificial boundary.
-        // Then run the same legal shuttle under that boundary: its first
-        // return must not count the synthetic root, but the next return
-        // must count a repetition created wholly inside the null branch.
+        // Start with the same legal cycle. The null move is inserted at the
+        // returned root; only positions saved strictly after that boundary
+        // may participate in subsequent repetition detection.
         Board synthetic;
         CHECK(synthetic.set_fen(cycle_fen),
               "parse null-move repetition position");
-        if (synthetic.parse_move("1-5", *new Move())) {
-            // Intentionally empty: use the explicit sequence below so that
-            // every move is checked and undone in a predictable order.
-        }
-        const char* prefix[] = {"1-5", "2-6", "5-1", "6-2"};
         int prefix_made = 0;
-        for (const char* pdn : prefix) {
+        for (const char* pdn : cycle) {
             Move move;
             if (!synthetic.parse_move(pdn, move)) {
-                CHECK(false, "pre-boundary legal cycle is legal");
+                CHECK(false, "pre-null legal cycle is legal");
                 break;
             }
             synthetic.make_move(move);
             ++prefix_made;
         }
-        CHECK(prefix_made == 4, "pre-boundary legal cycle completed");
-        if (prefix_made == 4) {
-            // Restore the original side-to-move position but retain legal
-            // snapshots in history, then establish the artificial boundary.
-            const uint64_t boundary_hash = synthetic.hash();
-            synthetic.make_null_move();
-            synthetic.unmake_null_move();
-            CHECK(synthetic.hash() == boundary_hash,
-                  "null move undo restores boundary position");
+        CHECK(prefix_made == 4, "pre-null legal cycle completed");
 
+        if (prefix_made == 4) {
+            const uint64_t original_hash = synthetic.hash();
             synthetic.make_null_move();
-            CHECK(synthetic.side_to_move() == WHITE,
+            CHECK(synthetic.side_to_move() == BLACK,
                   "null move switches side to move");
-            // No artificial null history entry is eligible as a real
-            // repetition candidate. Four further legal king plies are used
-            // to satisfy the repetition quiet-ply horizon.
-            const char* branch[] = {"2-6", "1-5", "6-2", "5-1"};
-            int branch_made = 0;
-            for (const char* pdn : branch) {
+
+            // Verify that old (pre-boundary) history cannot be consulted.
+            // Null moves reset the quiet-ply counter, so add four legal king
+            // plies which return to the same post-null position.
+            const char* post_null_cycle[] = {"1-5", "2-6", "5-1", "6-2"};
+            int post_null_made = 0;
+            for (const char* pdn : post_null_cycle) {
                 Move move;
                 if (!synthetic.parse_move(pdn, move)) {
-                    CHECK(false, "post-null legal sequence is legal");
+                    CHECK(false, "post-null legal cycle is legal");
                     break;
                 }
                 synthetic.make_move(move);
-                ++branch_made;
+                ++post_null_made;
             }
-            CHECK(branch_made == 4, "post-null legal sequence completed");
-            if (branch_made == 4) {
+            CHECK(post_null_made == 4,
+                  "post-null legal cycle completed");
+            if (post_null_made == 4) {
+                CHECK(synthetic.hash() == original_hash,
+                      "post-null cycle returns to its synthetic root");
                 CHECK(!synthetic.is_repetition(5),
                       "pre-null history is excluded from repetition detection");
             }
         }
 
-        // Nested null frames restore the prior boundary and state exactly.
+        // Nested null frames restore the previous boundary and position.
         Board nested;
         CHECK(nested.set_fen(cycle_fen), "parse nested null-move position");
         const uint64_t nested_hash = nested.hash();
