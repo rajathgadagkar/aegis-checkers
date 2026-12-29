@@ -75,6 +75,8 @@ public:
     void recompute_hashes();
 
 private:
+    friend struct BoardTestAccess;
+
     Bitboard bp_ = 0;
     Bitboard wp_ = 0;
     Bitboard kings_ = 0;
