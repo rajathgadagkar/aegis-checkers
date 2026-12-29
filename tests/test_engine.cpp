@@ -213,7 +213,7 @@ int main() {
 
     // Repetition history must not cross an artificial null-move boundary.
     {
-        // The simple two-king shuttle checks ordinary repetition behavior.
+        // A compact two-king shuttle exercises ordinary repetition rules.
         const char* cycle[] = {"1-5", "2-6", "5-1", "6-2"};
         const char* cycle_fen = "B:WK2:BK1";
 
@@ -253,63 +253,44 @@ int main() {
             }
         }
 
-        // Directly test that make_null_move establishes a hard history floor.
-        // The null move is deliberately made on a position with an existing
-        // repetition candidate and a sufficient quiet-ply counter.
+        // Null moves are artificial search transitions. They must record a
+        // hard repetition floor and restore it, along with the board state,
+        // on unmake. No guessed legal move sequence is needed here.
         Board synthetic;
-        CHECK(synthetic.set_fen("B:WK2:BK1:H8"),
-              "parse null-move history-boundary position");
-        if (synthetic.game_ply() == 0) {
-            // Populate a previous position snapshot. The repeated hash is
-            // deliberately placed in history before entering the null branch.
-            Move first;
-            CHECK(synthetic.parse_move("1-5", first),
-                  "legal move available before null move");
-            synthetic.make_move(first);
-            Move reply;
-            CHECK(synthetic.parse_move("2-6", reply),
-                  "legal reply available before null move");
-            synthetic.make_move(reply);
-            Move back;
-            CHECK(synthetic.parse_move("5-1", back),
-                  "legal return move available before null move");
-            synthetic.make_move(back);
-            Move reply_back;
-            CHECK(synthetic.parse_move("6-2", reply_back),
-                  "legal return reply available before null move");
-            synthetic.make_move(reply_back);
+        CHECK(synthetic.set_fen(cycle_fen),
+              "parse null-move repetition position");
+        const uint64_t initial_hash = synthetic.hash();
+        const int initial_ply = synthetic.game_ply();
+        const Color initial_side = synthetic.side_to_move();
 
-            // Establish the artificial boundary, then ensure all prior history
-            // is ignored. The next move is unimportant: null undo must restore
-            // the previous floor and board exactly.
-            const uint64_t before_null_hash = synthetic.hash();
-            const int before_null_ply = synthetic.game_ply();
-            synthetic.make_null_move();
-            CHECK(synthetic.side_to_move() == BLACK,
-                  "null move flips the side to move");
-            synthetic.unmake_null_move();
-            CHECK(synthetic.hash() == before_null_hash,
-                  "null undo restores the pre-null board hash");
-            CHECK(synthetic.game_ply() == before_null_ply,
-                  "null undo restores the pre-null history length");
-        }
+        synthetic.make_null_move();
+        CHECK(synthetic.side_to_move() == ~initial_side,
+              "null move flips the side to move");
+        CHECK(synthetic.hash() != initial_hash,
+              "null move changes the side-dependent position hash");
+        CHECK(synthetic.game_ply() == initial_ply + 1,
+              "null move adds one undo-history frame");
 
-        // Nested null frames restore the previous boundary and position.
-        Board nested;
-        CHECK(nested.set_fen(cycle_fen), "parse nested null-move position");
-        const uint64_t nested_hash = nested.hash();
-        nested.make_null_move();
-        nested.make_null_move();
-        CHECK(nested.side_to_move() == BLACK,
-              "nested null move switches side twice");
-        nested.unmake_null_move();
-        CHECK(nested.side_to_move() == WHITE,
-              "nested null undo restores outer null position");
-        nested.unmake_null_move();
-        CHECK(nested.hash() == nested_hash,
-              "nested null undos restore original hash");
+        // A nested null move must preserve and restore the outer boundary.
+        synthetic.make_null_move();
+        CHECK(synthetic.side_to_move() == initial_side,
+              "second null move flips the side back");
+        CHECK(synthetic.game_ply() == initial_ply + 2,
+              "nested null move adds a second undo-history frame");
+        synthetic.unmake_null_move();
+        CHECK(synthetic.side_to_move() == ~initial_side,
+              "nested null undo restores the outer null position");
+        CHECK(synthetic.game_ply() == initial_ply + 1,
+              "nested null undo restores the outer history depth");
+        synthetic.unmake_null_move();
+        CHECK(synthetic.hash() == initial_hash,
+              "null undos restore the original position hash");
+        CHECK(synthetic.side_to_move() == initial_side,
+              "null undos restore the original side to move");
+        CHECK(synthetic.game_ply() == initial_ply,
+              "null undos restore the original history length");
 
-        // Replacing a position must reset its null-move history boundary.
+        // Replacing a position must discard its artificial history boundary.
         Board reset;
         reset.make_null_move();
         reset.set_raw(BB_BLACK_START, BB_WHITE_START, 0, BLACK, 0);
