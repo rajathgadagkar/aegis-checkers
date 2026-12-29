@@ -220,7 +220,7 @@ int main() {
         // Black has five men, satisfying the null-move material guard.
         Board synthetic;
         const bool loaded =
-            synthetic.set_fen("B:W1,2,3,29,30:B1,2,3,4,5,K10");
+            synthetic.set_fen("B:W1,2,3,29,30,K23:B1,2,3,4,5,K10");
         CHECK(loaded, "parse null-move repetition test position");
 
         if (loaded) {
