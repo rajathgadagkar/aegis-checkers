@@ -213,15 +213,15 @@ int main() {
 
     // Repetition history must not cross an artificial null-move boundary.
     {
-        // A compact king shuttle. The two kings are separated so neither
-        // side has a compulsory capture during this cycle.
+        // Two non-interacting kings perform a reversible shuttle. Black's
+        // extra king on square 3 satisfies normal NMP material thresholds
+        // without creating a compulsory capture.
         const char* cycle[] = {"1-5", "2-6", "5-1", "6-2"};
-        const char* cycle_fen = "B:WK2:BK1";
+        const char* cycle_fen = "B:WK2:BK1,K3";
 
         Board legal;
         CHECK(legal.set_fen(cycle_fen),
               "parse minimal legal repetition position");
-
         int made = 0;
         for (const char* pdn : cycle) {
             Move move;
@@ -238,7 +238,6 @@ int main() {
                   "two occurrences are not yet a game threefold draw");
             CHECK(legal.is_repetition(4),
                   "ordinary search twofold repetition is detected");
-
             int second_cycle = 0;
             for (const char* pdn : cycle) {
                 Move move;
@@ -256,19 +255,19 @@ int main() {
             }
         }
 
-        // Exercise the null boundary without depending on a high-material
-        // legal position or null-move pruning's material eligibility guard.
         Board synthetic;
         CHECK(synthetic.set_fen(cycle_fen),
               "parse null-move repetition position");
         if (synthetic.game_ply() == 0) {
+            CHECK(synthetic.piece_count(BLACK) >= 2,
+                  "null-move fixture has multiple black pieces");
+            CHECK(!has_captures(synthetic),
+                  "null-move repetition position has no compulsory capture");
             const uint64_t original_hash = synthetic.hash();
             synthetic.make_null_move();
             CHECK(synthetic.side_to_move() == WHITE,
                   "null move switches side to move");
 
-            // The synthetic side-to-move position cannot be reached by a
-            // legal game move. Repeat the shuttle from the opposite side.
             const char* null_cycle[] = {"2-6", "1-5", "6-2", "5-1"};
             int null_moves = 0;
             for (const char* pdn : null_cycle) {
@@ -281,11 +280,9 @@ int main() {
                 ++null_moves;
             }
             CHECK(null_moves == 4, "null-branch shuttle completed");
-
             if (null_moves == 4) {
                 CHECK(!synthetic.is_repetition(5),
                       "null-derived root is excluded from repetition detection");
-
                 Move extra;
                 if (synthetic.parse_move("2-6", extra)) {
                     synthetic.make_move(extra);
@@ -314,7 +311,6 @@ int main() {
                   "nested null undos restore original hash");
         }
 
-        // Replacing a position must reset its null-move history boundary.
         Board reset;
         reset.make_null_move();
         reset.set_raw(BB_BLACK_START, BB_WHITE_START, 0, BLACK, 0);
