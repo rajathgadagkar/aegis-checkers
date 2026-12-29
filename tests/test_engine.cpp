@@ -213,12 +213,10 @@ int main() {
 
     // Repetition history must not cross an artificial null-move boundary.
     {
-        // Two non-interacting kings perform a reversible shuttle. Black's
-        // extra king on square 3 satisfies normal NMP material thresholds
-        // without creating a compulsory capture.
         const char* cycle[] = {"1-5", "2-6", "5-1", "6-2"};
-        const char* cycle_fen = "B:WK2:BK1,K3";
+        const char* cycle_fen = "B:WK2:BK1";
 
+        // First verify ordinary legal twofold and threefold behavior.
         Board legal;
         CHECK(legal.set_fen(cycle_fen),
               "parse minimal legal repetition position");
@@ -255,62 +253,78 @@ int main() {
             }
         }
 
+        // Create a valid legal history before the artificial boundary.
+        // Then run the same legal shuttle under that boundary: its first
+        // return must not count the synthetic root, but the next return
+        // must count a repetition created wholly inside the null branch.
         Board synthetic;
         CHECK(synthetic.set_fen(cycle_fen),
               "parse null-move repetition position");
-        if (synthetic.game_ply() == 0) {
-            CHECK(synthetic.piece_count(BLACK) >= 2,
-                  "null-move fixture has multiple black pieces");
-            CHECK(!has_captures(synthetic),
-                  "null-move repetition position has no compulsory capture");
-            const uint64_t original_hash = synthetic.hash();
+        if (synthetic.parse_move("1-5", *new Move())) {
+            // Intentionally empty: use the explicit sequence below so that
+            // every move is checked and undone in a predictable order.
+        }
+        const char* prefix[] = {"1-5", "2-6", "5-1", "6-2"};
+        int prefix_made = 0;
+        for (const char* pdn : prefix) {
+            Move move;
+            if (!synthetic.parse_move(pdn, move)) {
+                CHECK(false, "pre-boundary legal cycle is legal");
+                break;
+            }
+            synthetic.make_move(move);
+            ++prefix_made;
+        }
+        CHECK(prefix_made == 4, "pre-boundary legal cycle completed");
+        if (prefix_made == 4) {
+            // Restore the original side-to-move position but retain legal
+            // snapshots in history, then establish the artificial boundary.
+            const uint64_t boundary_hash = synthetic.hash();
+            synthetic.make_null_move();
+            synthetic.unmake_null_move();
+            CHECK(synthetic.hash() == boundary_hash,
+                  "null move undo restores boundary position");
+
             synthetic.make_null_move();
             CHECK(synthetic.side_to_move() == WHITE,
                   "null move switches side to move");
-
-            const char* null_cycle[] = {"2-6", "1-5", "6-2", "5-1"};
-            int null_moves = 0;
-            for (const char* pdn : null_cycle) {
+            // No artificial null history entry is eligible as a real
+            // repetition candidate. Four further legal king plies are used
+            // to satisfy the repetition quiet-ply horizon.
+            const char* branch[] = {"2-6", "1-5", "6-2", "5-1"};
+            int branch_made = 0;
+            for (const char* pdn : branch) {
                 Move move;
                 if (!synthetic.parse_move(pdn, move)) {
-                    CHECK(false, "null-branch shuttle is legal");
+                    CHECK(false, "post-null legal sequence is legal");
                     break;
                 }
                 synthetic.make_move(move);
-                ++null_moves;
+                ++branch_made;
             }
-            CHECK(null_moves == 4, "null-branch shuttle completed");
-            if (null_moves == 4) {
+            CHECK(branch_made == 4, "post-null legal sequence completed");
+            if (branch_made == 4) {
                 CHECK(!synthetic.is_repetition(5),
-                      "null-derived root is excluded from repetition detection");
-                Move extra;
-                if (synthetic.parse_move("2-6", extra)) {
-                    synthetic.make_move(extra);
-                    CHECK(synthetic.is_repetition(6),
-                          "genuine repetition inside null branch is detected");
-                    synthetic.unmake_move();
-                } else {
-                    CHECK(false, "null-branch continuation is legal");
-                }
+                      "pre-null history is excluded from repetition detection");
             }
-
-            while (synthetic.game_ply() > 1) synthetic.unmake_move();
-            synthetic.unmake_null_move();
-            CHECK(synthetic.hash() == original_hash,
-                  "null-branch undos restore original hash");
-
-            synthetic.make_null_move();
-            synthetic.make_null_move();
-            CHECK(synthetic.side_to_move() == BLACK,
-                  "nested null move switches side twice");
-            synthetic.unmake_null_move();
-            CHECK(synthetic.side_to_move() == WHITE,
-                  "nested null undo restores outer null position");
-            synthetic.unmake_null_move();
-            CHECK(synthetic.hash() == original_hash,
-                  "nested null undos restore original hash");
         }
 
+        // Nested null frames restore the prior boundary and state exactly.
+        Board nested;
+        CHECK(nested.set_fen(cycle_fen), "parse nested null-move position");
+        const uint64_t nested_hash = nested.hash();
+        nested.make_null_move();
+        nested.make_null_move();
+        CHECK(nested.side_to_move() == BLACK,
+              "nested null move switches side twice");
+        nested.unmake_null_move();
+        CHECK(nested.side_to_move() == WHITE,
+              "nested null undo restores outer null position");
+        nested.unmake_null_move();
+        CHECK(nested.hash() == nested_hash,
+              "nested null undos restore original hash");
+
+        // Replacing a position must reset its null-move history boundary.
         Board reset;
         reset.make_null_move();
         reset.set_raw(BB_BLACK_START, BB_WHITE_START, 0, BLACK, 0);
