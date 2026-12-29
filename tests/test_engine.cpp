@@ -211,34 +211,43 @@ int main() {
     }
 
 
-    // Repetition history must not cross an artificial null-move boundary.
+    // Null-move repetition boundary regressions.
     {
-        const char* cycle[] = {"23-18", "10-6", "18-23", "6-10"};
+        const char* cycle[] = {
+            "23-18", "10-6", "18-23", "6-10"
+        };
+
+        // Black has five men, satisfying the null-move material guard.
         Board synthetic;
         const bool loaded =
-            synthetic.set_fen("B:W1,2,3,29,30,K23:B1,2,3,4,5,K10");
-        CHECK(loaded, "parse null-boundary repetition position");
+            synthetic.set_fen("B:WK23:B1,2,3,4,5,K10");
+        CHECK(loaded, "parse null-move repetition test position");
 
         if (loaded) {
+            CHECK(synthetic.man_count(BLACK) >= 5,
+                  "null-move position satisfies five-man guard");
+            CHECK(!has_captures(synthetic),
+                  "null-move repetition position has no compulsory capture");
+
             const uint64_t original_hash = synthetic.hash();
             const std::string original_fen = synthetic.to_fen();
             const int original_ply = synthetic.game_ply();
 
             synthetic.make_null_move();
             CHECK(synthetic.side_to_move() == WHITE,
-                  "null move changes side to move");
+                  "null move switches side to move");
 
             int made = 0;
             for (const char* pdn : cycle) {
                 Move move;
                 if (!synthetic.parse_move(pdn, move)) {
-                    CHECK(false, "null-boundary continuation is legal");
+                    CHECK(false, "all moves in null-boundary cycle are legal");
                     break;
                 }
                 synthetic.make_move(move);
                 ++made;
             }
-            CHECK(made == 4, "complete cycle after null move is legal");
+            CHECK(made == 4, "complete null-boundary cycle is legal");
 
             if (made == 4) {
                 CHECK(!synthetic.is_repetition(5),
@@ -248,7 +257,7 @@ int main() {
                 const bool repeat_legal =
                     synthetic.parse_move("23-18", repeat_move);
                 CHECK(repeat_legal,
-                      "same-side continuation inside null subtree is legal");
+                      "continuation inside null subtree is legal");
                 if (repeat_legal) {
                     synthetic.make_move(repeat_move);
                     CHECK(synthetic.is_repetition(6),
@@ -261,18 +270,18 @@ int main() {
             synthetic.unmake_null_move();
 
             CHECK(synthetic.hash() == original_hash,
-                  "null-boundary undo restores original hash");
+                  "unmake restores original hash after null branch");
             CHECK(synthetic.to_fen() == original_fen,
-                  "null-boundary undo restores complete board state");
+                  "unmake restores original board after null branch");
             CHECK(synthetic.game_ply() == original_ply,
-                  "null-boundary undo restores history length");
+                  "unmake restores original history length");
         }
 
-        // Ordinary legal history must retain its existing repetition rules.
+        // A repetition reached only through legal moves must still count.
         Board legal;
         const bool legal_loaded =
-            legal.set_fen("B:W1,2,3,29,30,K23:B1,2,3,4,5,K10");
-        CHECK(legal_loaded, "parse ordinary repetition position");
+            legal.set_fen("B:WK23:B1,2,3,4,5,K10");
+        CHECK(legal_loaded, "parse legal repetition position");
         if (legal_loaded) {
             int made = 0;
             for (const char* pdn : cycle) {
@@ -284,12 +293,28 @@ int main() {
                 legal.make_move(move);
                 ++made;
             }
-            CHECK(made == 4, "ordinary legal repetition cycle completed");
+            CHECK(made == 4, "ordinary repetition cycle completed");
             if (made == 4) {
                 CHECK(!legal.is_repetition(0),
                       "two occurrences are not yet a game threefold draw");
                 CHECK(legal.is_repetition(4),
                       "ordinary search twofold repetition is detected");
+
+                int second_cycle = 0;
+                for (const char* pdn : cycle) {
+                    Move move;
+                    if (!legal.parse_move(pdn, move)) {
+                        CHECK(false, "second ordinary repetition cycle is legal");
+                        break;
+                    }
+                    legal.make_move(move);
+                    ++second_cycle;
+                }
+                CHECK(second_cycle == 4, "second repetition cycle completed");
+                if (second_cycle == 4) {
+                    CHECK(legal.is_repetition(0),
+                          "ordinary game threefold repetition remains detected");
+                }
             }
         }
     }
