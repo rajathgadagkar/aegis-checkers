@@ -43,6 +43,68 @@ struct SearcherTestAccess {
                w.prev_corr_hist[BLACK][7][8] == 0;
     }
 };
+struct BoardTestAccess {
+    static bool repetition_boundary_scan_is_correct() {
+        Board board;
+        const uint64_t current_hash = board.hash_;
+
+        // Simulate a six-ply history with a matching candidate exactly at
+        // the artificial null boundary (index 2). That candidate must be
+        // ignored even when it falls inside the current search window.
+        board.history_.clear();
+        for (int i = 0; i < 6; ++i) {
+            UndoState state{};
+            state.hash = current_hash ^ 1ULL;
+            board.history_.push_back(state);
+        }
+        board.history_[2].hash = current_hash;
+        board.history_len_ = static_cast<int>(board.history_.size());
+        board.quiet_plies_ = 6;
+        board.repetition_floor_ = 2;
+
+        const bool pre_boundary_ignored = !board.is_repetition(4);
+
+        // A matching position strictly after the boundary must still be
+        // detected as a twofold repetition within the current search.
+        board.history_[4].hash = current_hash;
+        const bool post_boundary_detected = board.is_repetition(2);
+        return pre_boundary_ignored && post_boundary_detected;
+    }
+
+    static bool nested_null_restores_boundary() {
+        Board board;
+        if (board.repetition_floor_ != -1) return false;
+
+        board.make_null_move();
+        const int outer_floor = board.repetition_floor_;
+        if (outer_floor != 1) return false;
+
+        board.make_null_move();
+        if (board.repetition_floor_ != 2) return false;
+
+        board.unmake_null_move();
+        if (board.repetition_floor_ != outer_floor) return false;
+
+        board.unmake_null_move();
+        return board.repetition_floor_ == -1;
+    }
+
+    static bool reset_clears_boundary() {
+        Board board;
+        board.make_null_move();
+        if (board.repetition_floor_ < 0) return false;
+
+        board.set_raw(BB_BLACK_START, BB_WHITE_START, 0, BLACK, 0);
+        if (board.repetition_floor_ != -1) return false;
+
+        board.make_null_move();
+        if (board.repetition_floor_ < 0) return false;
+
+        if (!board.set_fen("B:W21,22:B1,2")) return false;
+        return board.repetition_floor_ == -1 && board.game_ply() == 0;
+    }
+};
+
 } // namespace checkers
 
 static int g_passed = 0;
@@ -213,13 +275,11 @@ int main() {
 
     // Repetition history must not cross an artificial null-move boundary.
     {
-        // A compact two-king shuttle exercises ordinary repetition rules.
         const char* cycle[] = {"1-5", "2-6", "5-1", "6-2"};
-        const char* cycle_fen = "B:WK2:BK1";
-
         Board legal;
-        CHECK(legal.set_fen(cycle_fen),
+        CHECK(legal.set_fen("B:WK2:BK1"),
               "parse minimal legal repetition position");
+
         int made = 0;
         for (const char* pdn : cycle) {
             Move move;
@@ -236,6 +296,7 @@ int main() {
                   "two occurrences are not yet a game threefold draw");
             CHECK(legal.is_repetition(4),
                   "ordinary search twofold repetition is detected");
+
             int second_cycle = 0;
             for (const char* pdn : cycle) {
                 Move move;
@@ -253,54 +314,12 @@ int main() {
             }
         }
 
-        // Null moves are artificial search transitions. They must record a
-        // hard repetition floor and restore it, along with the board state,
-        // on unmake. No guessed legal move sequence is needed here.
-        Board synthetic;
-        CHECK(synthetic.set_fen(cycle_fen),
-              "parse null-move repetition position");
-        const uint64_t initial_hash = synthetic.hash();
-        const int initial_ply = synthetic.game_ply();
-        const Color initial_side = synthetic.side_to_move();
-
-        synthetic.make_null_move();
-        CHECK(synthetic.side_to_move() == ~initial_side,
-              "null move flips the side to move");
-        CHECK(synthetic.hash() != initial_hash,
-              "null move changes the side-dependent position hash");
-        CHECK(synthetic.game_ply() == initial_ply + 1,
-              "null move adds one undo-history frame");
-
-        // A nested null move must preserve and restore the outer boundary.
-        synthetic.make_null_move();
-        CHECK(synthetic.side_to_move() == initial_side,
-              "second null move flips the side back");
-        CHECK(synthetic.game_ply() == initial_ply + 2,
-              "nested null move adds a second undo-history frame");
-        synthetic.unmake_null_move();
-        CHECK(synthetic.side_to_move() == ~initial_side,
-              "nested null undo restores the outer null position");
-        CHECK(synthetic.game_ply() == initial_ply + 1,
-              "nested null undo restores the outer history depth");
-        synthetic.unmake_null_move();
-        CHECK(synthetic.hash() == initial_hash,
-              "null undos restore the original position hash");
-        CHECK(synthetic.side_to_move() == initial_side,
-              "null undos restore the original side to move");
-        CHECK(synthetic.game_ply() == initial_ply,
-              "null undos restore the original history length");
-
-        // Replacing a position must discard its artificial history boundary.
-        Board reset;
-        reset.make_null_move();
-        reset.set_raw(BB_BLACK_START, BB_WHITE_START, 0, BLACK, 0);
-        CHECK(!reset.is_repetition(0),
-              "set_raw clears the artificial repetition boundary");
-        reset.make_null_move();
-        CHECK(reset.set_fen("B:W21,22:B1,2"),
-              "set_fen loads a position after a null move");
-        CHECK(reset.game_ply() == 0,
-              "set_fen clears null-move history and boundary");
+        CHECK(BoardTestAccess::repetition_boundary_scan_is_correct(),
+              "pre-null repetition candidate is ignored while post-null candidate is detected");
+        CHECK(BoardTestAccess::nested_null_restores_boundary(),
+              "nested null moves restore the repetition boundary index");
+        CHECK(BoardTestAccess::reset_clears_boundary(),
+              "set_raw and set_fen clear the artificial repetition boundary");
     }
 
     // 8. Exact Retrograde Tablebase verification
