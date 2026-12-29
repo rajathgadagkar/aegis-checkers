@@ -231,10 +231,9 @@ int main() {
             CHECK(synthetic.side_to_move() == WHITE,
                   "null move switches side to move");
 
-            // At the null-derived node, the immediate predecessor is the
-            // original legal position. It must not count as a repetition.
+            // No pre-null position is part of this artificial branch.
             CHECK(!synthetic.is_repetition(1),
-                  "null-derived position is not treated as a legal repetition");
+                  "pre-null position is excluded from repetition history");
 
             synthetic.unmake_null_move();
             CHECK(synthetic.hash() == original_hash,
