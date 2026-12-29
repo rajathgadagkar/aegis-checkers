@@ -1,0 +1,198 @@
+name: NNUE Candidate Training
+
+on:
+  push:
+    branches:
+      - audit/search-strength-phase1
+    paths:
+      - .github/workflows/nnue-candidate.yml
+      - tools/nnue_trainer.cpp
+  workflow_dispatch:
+    inputs:
+      games:
+        description: Self-play games for the candidate dataset
+        type: number
+        default: 9000
+        required: true
+      depth:
+        description: Teacher search depth
+        type: number
+        default: 10
+        required: true
+      epochs:
+        description: Training epochs
+        type: number
+        default: 12
+        required: true
+      threads:
+        description: Self-play worker threads
+        type: number
+        default: 2
+        required: true
+      seed:
+        description: Reproducible training seed
+        type: string
+        default: "20261229"
+        required: true
+      lr:
+        description: Fine-tuning learning rate
+        type: number
+        default: 0.0005
+        required: true
+      match_seed:
+        description: Independent seed for opening scheduling
+        type: string
+        default: "20261230"
+        required: true
+      pairs:
+        description: Paired-colour match sets against v5
+        type: number
+        default: 236
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nnue-candidate-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  train-and-evaluate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    env:
+      TRAIN_GAMES: ${{ inputs.games || 9000 }}
+      TRAIN_DEPTH: ${{ inputs.depth || 10 }}
+      TRAIN_EPOCHS: ${{ inputs.epochs || 12 }}
+      TRAIN_THREADS: ${{ inputs.threads || 2 }}
+      TRAIN_SEED: ${{ inputs.seed || '20261229' }}
+      MATCH_SEED: ${{ inputs.match_seed || '20261230' }}
+      TRAIN_LR: ${{ inputs.lr || 0.0005 }}
+      MATCH_PAIRS: ${{ inputs.pairs || 236 }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Validate configuration and incumbent network
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s networks/aegis-ck-v5.nnue
+          python - <<'PY'
+          import os
+          values = {
+              "games": int(os.environ["TRAIN_GAMES"]),
+              "depth": int(os.environ["TRAIN_DEPTH"]),
+              "epochs": int(os.environ["TRAIN_EPOCHS"]),
+              "threads": int(os.environ["TRAIN_THREADS"]),
+              "pairs": int(os.environ["MATCH_PAIRS"]),
+              "seed": int(os.environ["TRAIN_SEED"]),
+              "match_seed": int(os.environ["MATCH_SEED"]),
+              "lr": float(os.environ["TRAIN_LR"]),
+          }
+          bounds = {
+              "games": (20, 10000), "depth": (1, 16),
+              "epochs": (1, 100), "threads": (1, 16),
+              "pairs": (2, 500),
+          }
+          if not 0.0 < values["lr"] <= 0.01:
+              raise SystemExit("learning rate must be in (0, 0.01]")
+          for key, (low, high) in bounds.items():
+              if not low <= values[key] <= high:
+                  raise SystemExit(f"{key} must be in [{low}, {high}]")
+          print("Training configuration:", values)
+          PY
+
+      - name: Build engine and trainer
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --config Release --parallel 2
+          ctest --test-dir build -C Release --output-on-failure
+
+      - name: Train v6 candidate from v5 teacher and warm start
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./build/aegis-nnue-trainer \
+            --selfplay-net networks/aegis-ck-v5.nnue \
+            --init networks/aegis-ck-v5.nnue \
+            --games "$TRAIN_GAMES" \
+            --depth "$TRAIN_DEPTH" \
+            --epochs "$TRAIN_EPOCHS" \
+            --threads "$TRAIN_THREADS" \
+            --hidden 256 \
+            --lr "$TRAIN_LR" \
+            --wdl 0.25 \
+            --seed "$TRAIN_SEED" \
+            --out build/aegis-ck-v6-candidate.nnue \
+            2>&1 | tee build/nnue-training.log
+          test -s build/aegis-ck-v6-candidate.nnue
+          cat > build/training-config.json <<EOF
+          {
+            "base_network": "networks/aegis-ck-v5.nnue",
+            "candidate_network": "build/aegis-ck-v6-candidate.nnue",
+            "games": $TRAIN_GAMES,
+            "depth": $TRAIN_DEPTH,
+            "epochs": $TRAIN_EPOCHS,
+            "threads": $TRAIN_THREADS,
+            "hidden": 256,
+            "learning_rate": $TRAIN_LR,
+            "wdl_blend": 0.25,
+            "seed": "$TRAIN_SEED",
+            "match_seed": "$MATCH_SEED",
+            "source_commit": "$GITHUB_SHA"
+          }
+          EOF
+
+      - name: Verify both networks load through UCI
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf 'uci\nsetoption name EvalFile value networks/aegis-ck-v5.nnue\nquit\n' |
+            ./build/aegis-checkers | grep -F 'info string Loaded NNUE: networks/aegis-ck-v5.nnue'
+          printf 'uci\nsetoption name EvalFile value build/aegis-ck-v6-candidate.nnue\nquit\n' |
+            ./build/aegis-checkers | grep -F 'info string Loaded NNUE: build/aegis-ck-v6-candidate.nnue'
+
+      - name: Paired-colour v6 candidate versus v5 gauntlet
+        shell: bash
+        run: |
+          set -euo pipefail
+          python scripts/strength_lab.py \
+            ./build/aegis-checkers ./build/aegis-checkers \
+            --pairs "$MATCH_PAIRS" \
+            --opening-suite book \
+            --nodes 25000 \
+            --timeout 90 \
+            --seed "$MATCH_SEED" \
+            --label-a v6-candidate \
+            --label-b v5 \
+            --cwd-a "$PWD" \
+            --cwd-b "$PWD" \
+            --opt-a "EvalFile=build/aegis-ck-v6-candidate.nnue" \
+            --opt-b "EvalFile=networks/aegis-ck-v5.nnue" \
+            --output build/v6-v5-strength.jsonl \
+            --summary build/v6-v5-strength-summary.json \
+            2>&1 | tee build/v6-v5-strength.log
+
+      - name: Upload candidate, training log, and match evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: aegis-ck-v6-candidate-${{ github.run_id }}
+          path: |
+            build/aegis-ck-v6-candidate.nnue
+            build/nnue-training.log
+            build/training-config.json
+            build/v6-v5-strength.jsonl
+            build/v6-v5-strength-summary.json
+            build/v6-v5-strength.log
+          if-no-files-found: warn
+          compression-level: 0

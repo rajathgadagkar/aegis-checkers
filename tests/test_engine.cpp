@@ -42,6 +42,19 @@ struct SearcherTestAccess {
                w.king_corr_hist[WHITE][19] == 0 &&
                w.prev_corr_hist[BLACK][7][8] == 0;
     }
+
+    static bool null_move_pruning_enabled(const Searcher& search) {
+        return search.use_null_move_pruning_;
+    }
+    static bool verify_all_null_move_pruning_enabled(
+        const Searcher& search
+    ) {
+        return search.verify_all_null_move_pruning_;
+    }
+    static bool nmp_diagnostics_enabled(const Searcher& search) {
+        return search.nmp_diagnostics_enabled_;
+    }
+
 };
 } // namespace checkers
 
@@ -78,6 +91,41 @@ int main() {
         Searcher searcher(4, 1);
         CHECK(SearcherTestAccess::reset_clears_learning(searcher),
               "new-game reset clears all learned search histories");
+
+        Searcher nmp_searcher(4, 1);
+        CHECK(!SearcherTestAccess::null_move_pruning_enabled(nmp_searcher),
+              "null-move pruning is disabled by default");
+
+        nmp_searcher.set_null_move_pruning(false);
+        CHECK(!SearcherTestAccess::null_move_pruning_enabled(nmp_searcher),
+              "null-move pruning can be disabled");
+
+        nmp_searcher.set_null_move_pruning(true);
+        CHECK(SearcherTestAccess::null_move_pruning_enabled(nmp_searcher),
+              "null-move pruning can be re-enabled");
+
+        CHECK(!SearcherTestAccess::verify_all_null_move_pruning_enabled(
+                  nmp_searcher),
+              "full NMP verification is disabled by default");
+        CHECK(!SearcherTestAccess::nmp_diagnostics_enabled(nmp_searcher),
+              "NMP diagnostics are disabled by default");
+
+        nmp_searcher.set_nmp_diagnostics_enabled(true);
+        CHECK(SearcherTestAccess::nmp_diagnostics_enabled(nmp_searcher),
+              "NMP diagnostics can be enabled");
+        nmp_searcher.set_nmp_diagnostics_enabled(false);
+        CHECK(!SearcherTestAccess::nmp_diagnostics_enabled(nmp_searcher),
+              "NMP diagnostics can be disabled");
+
+        nmp_searcher.set_verify_all_null_move_pruning(true);
+        CHECK(SearcherTestAccess::verify_all_null_move_pruning_enabled(
+                  nmp_searcher),
+              "full NMP verification can be enabled");
+
+        nmp_searcher.set_verify_all_null_move_pruning(false);
+        CHECK(!SearcherTestAccess::verify_all_null_move_pruning_enabled(
+                  nmp_searcher),
+              "full NMP verification can be disabled");
     }
 
     // 1. Perft exactness (OEIS A005163 / English Draughts)
@@ -170,7 +218,34 @@ int main() {
         CHECK(b.to_fen() == fen, "FEN roundtrip exact match");
     }
 
-    // 7a. Quiet-horizon terminal detection (blocked side to move loses)
+    // 7a. Runaway-man heuristic must score each clear route independently.
+    {
+        // Square indices are zero-based bit positions (PDN square = index + 1).
+        const Bitboard rank5_clear = (1u << 20); // PDN 21
+        const Bitboard rank5_blocked = (1u << 22); // PDN 23
+        const Bitboard king_blockers = (1u << 25) | (1u << 26); // PDN 26 and 27
+
+        CHECK(eval::detail::runaway_man_bonus(
+                  rank5_clear, rank5_clear) == 24,
+              "rank-5 man with a clear two-step route receives its bonus");
+
+        CHECK(eval::detail::runaway_man_bonus(
+                  rank5_clear | rank5_blocked,
+                  rank5_clear | rank5_blocked | king_blockers) == 24,
+              "blocked rank-5 man does not inherit another man's runaway bonus");
+
+        CHECK(eval::detail::runaway_man_bonus(
+                  rank5_blocked, rank5_blocked | king_blockers) == 0,
+              "rank-5 man blocked on both forward squares receives no bonus");
+
+        const Bitboard rank6_man = (1u << 24); // PDN 25
+        CHECK(eval::detail::runaway_man_bonus(
+                  rank6_man, rank6_man) == 42,
+              "rank-6 man with a clear promotion square receives its bonus");
+    }
+
+    // 7b. Quiet-horizon terminal detection (blocked side to move loses)
+
     {
         Board blocked;
         CHECK(blocked.set_fen("B:W1,2,3,29,30:B25"), "parse blocked qsearch position");
@@ -192,7 +267,7 @@ int main() {
               "qsearch does not score a mobile quiet position as terminal");
     }
 
-    // 7b. Undo history grows beyond its initial reserve.
+    // 7c. Undo history grows beyond its initial reserve.
     {
         Board b;
         const std::string start_fen = b.to_fen();
@@ -208,6 +283,141 @@ int main() {
         CHECK(b.to_fen() == start_fen, "extended-history unmake restores the complete board");
         CHECK(b.hash() == start_hash && b.side_to_move() == start_side,
               "extended-history unmake restores hash and side to move");
+    }
+
+    // Null-move repetition boundary regressions.
+    {
+        const char* cycle[] = {
+            "23-18", "10-6", "18-23", "6-10"
+        };
+
+        // Black has five men, so this position also satisfies the
+        // existing null-move pruning material-eligibility condition.
+        Board synthetic;
+        const bool synthetic_loaded =
+            synthetic.set_fen("B:WK23:B1,2,3,4,5,K10");
+
+        CHECK(synthetic_loaded, "parse null-move repetition test position");
+
+        if (synthetic_loaded) {
+            CHECK(synthetic.man_count(BLACK) >= 5,
+                  "null-move test position satisfies five-man guard");
+            CHECK(!has_captures(synthetic),
+                  "null-move test starts without a compulsory capture");
+
+            const uint64_t original_hash = synthetic.hash();
+            const int original_ply = synthetic.game_ply();
+
+            synthetic.make_null_move();
+
+            CHECK(synthetic.side_to_move() == WHITE,
+                  "null move switches the side to move");
+
+            int made = 0;
+            for (const char* pdn : cycle) {
+                Move move;
+                if (!synthetic.parse_move(pdn, move)) {
+                    CHECK(false, "all null-boundary cycle moves are legal");
+                    break;
+                }
+
+                synthetic.make_move(move);
+                ++made;
+            }
+
+            CHECK(made == 4,
+                  "complete four-ply null-boundary cycle is legal");
+
+            int extra_moves = 0;
+
+            if (made == 4) {
+                CHECK(!synthetic.is_repetition(5),
+                      "artificial null-derived position is not a repetition");
+
+                // Repeat a position reached through genuine moves entirely
+                // inside the null-move subtree. The boundary must not
+                // suppress this legitimate search repetition.
+                Move repeat_move;
+                const bool repeat_legal =
+                    synthetic.parse_move("23-18", repeat_move);
+
+                CHECK(repeat_legal,
+                      "repeated continuation is legal inside null subtree");
+
+                if (repeat_legal) {
+                    synthetic.make_move(repeat_move);
+                    ++extra_moves;
+
+                    CHECK(synthetic.is_repetition(6),
+                          "genuine repetition inside null subtree is detected");
+                }
+            }
+
+            for (int i = 0; i < extra_moves; ++i) {
+                synthetic.unmake_move();
+            }
+
+            for (int i = 0; i < made; ++i) {
+                synthetic.unmake_move();
+            }
+            synthetic.unmake_null_move();
+
+            CHECK(synthetic.hash() == original_hash,
+                  "undo restores original hash after null-move branch");
+            CHECK(synthetic.side_to_move() == BLACK,
+                  "undo restores original side after null-move branch");
+            CHECK(synthetic.game_ply() == original_ply,
+                  "undo restores original history length");
+        }
+
+        // A genuine legal repetition must remain detectable.
+        Board legal;
+        const bool legal_loaded =
+            legal.set_fen("W:WK23:B1,2,3,4,5,K10");
+
+        CHECK(legal_loaded, "parse genuine repetition test position");
+
+        if (legal_loaded) {
+            int made = 0;
+
+            for (const char* pdn : cycle) {
+                Move move;
+                if (!legal.parse_move(pdn, move)) {
+                    CHECK(false, "first genuine repetition cycle is legal");
+                    break;
+                }
+                legal.make_move(move);
+                ++made;
+            }
+
+            CHECK(made == 4, "complete first legal repetition cycle");
+
+            if (made == 4) {
+                CHECK(!legal.is_repetition(0),
+                      "two occurrences alone are not a game threefold draw");
+                CHECK(legal.is_repetition(4),
+                      "twofold repetition inside search is detected");
+
+                int second_cycle = 0;
+                for (const char* pdn : cycle) {
+                    Move move;
+                    if (!legal.parse_move(pdn, move)) {
+                        CHECK(false, "second genuine repetition cycle is legal");
+                        break;
+                    }
+                    legal.make_move(move);
+                    ++second_cycle;
+                }
+
+                CHECK(second_cycle == 4,
+                      "complete second legal repetition cycle");
+
+                if (second_cycle == 4) {
+                    CHECK(legal.is_repetition(0),
+                          "genuine threefold repetition remains detectable");
+                }
+            }
+        }
     }
 
     // 8. Exact Retrograde Tablebase verification
@@ -321,7 +531,10 @@ int main() {
         CHECK(book::position_count() >= 150, "expanded 3-move ballot book has >=150 positions");
 
         // Bit-exact incremental lazy NNUE AccumulatorStack parity (quiet, capture, promotion)
-        if (nnue::load_network("networks/aegis-ck-v2.nnue", true) ||
+        if (nnue::load_network("networks/aegis-ck-v5.nnue", true) ||
+            nnue::load_network("networks/aegis-ck-v4.nnue", true) ||
+            nnue::load_network("networks/aegis-ck-v3.nnue", true) ||
+            nnue::load_network("networks/aegis-ck-v2.nnue", true) ||
             nnue::load_network("networks/aegis-ck-v1.nnue", true)) {
             Board nb;
             nb.set_fen("B:W18,22,26,K30:B14,K19,21");

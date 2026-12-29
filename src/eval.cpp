@@ -8,6 +8,28 @@
 namespace checkers {
 namespace eval {
 
+namespace detail {
+int runaway_man_bonus(Bitboard my_men, Bitboard occupancy) {
+    const Bitboard empty = ~occupancy;
+
+    // A rank-6 man is one clear move from promotion.
+    const Bitboard rank6_men = my_men & BB_RANK_6;
+    const Bitboard can_promote_now =
+        step_up(empty & BB_RANK_7) & rank6_men;
+
+    // A rank-5 man is only a runaway when at least one specific two-step
+    // route is clear: its rank-6 landing square and the promotion square.
+    const Bitboard viable_rank6_landings =
+        step_up(empty & BB_RANK_7) & empty & BB_RANK_6;
+    const Bitboard can_promote_next =
+        step_up(viable_rank6_landings) & my_men & BB_RANK_5;
+
+    return popcount(can_promote_now) * 42 +
+           popcount(can_promote_next) * 24;
+}
+
+} // namespace detail
+
 namespace {
 
 // Tapered Piece-Square Tables (from Black's perspective, moving from row 0 -> row 7)
@@ -65,30 +87,6 @@ constexpr int KING_PST_EG[32] = {
     -10,  -2,  -2,  -4
 };
 
-// Bitboard runaway-man detector (Black perspective: men on rank 6 or 5 with clear path to rank 7)
-inline int count_runaway_men_black(Bitboard bm, Bitboard occ, Bitboard wp) {
-    int bonus = 0;
-    Bitboard empty = ~occ;
-
-    // Men on rank 6 (bits 24..27): can step directly onto rank 7 (bits 28..31)
-    Bitboard r6 = bm & BB_RANK_6;
-    if (r6) {
-        // Squares on rank 6 that have an empty promotion square in front
-        Bitboard can_promo = (shift_ur(empty & BB_RANK_7) | shift_ul(empty & BB_RANK_7)) & r6;
-        bonus += popcount(can_promo) * 42;
-    }
-
-    // Men on rank 5 (bits 20..23): clear 2-step path to rank 7 without enemy blocking
-    Bitboard r5 = bm & BB_RANK_5;
-    if (r5 && !(wp & (BB_RANK_6 | BB_RANK_7))) {
-        Bitboard step1 = step_down(r5) & empty;
-        Bitboard step2 = step_down(step1) & empty & BB_RANK_7;
-        if (step2) {
-            bonus += popcount(r5) * 24;
-        }
-    }
-    return bonus;
-}
 
 inline int evaluate_color_structural(Bitboard my_men, Bitboard my_kings,
                                      Bitboard opp_men, Bitboard opp_kings,
@@ -147,7 +145,7 @@ inline int evaluate_color_structural(Bitboard my_men, Bitboard my_kings,
     }
 
     // 5. Runaway men
-    int runaway = count_runaway_men_black(my_men, occ, opp_all);
+    int runaway = detail::runaway_man_bonus(my_men, occ);
     mg += runaway / 2;
     eg += runaway;
 
