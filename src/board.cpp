@@ -35,6 +35,7 @@ void Board::set_raw(Bitboard black_pieces, Bitboard white_pieces, Bitboard kings
     quiet_plies_ = quiet_plies;
     history_.clear();
     history_len_ = 0;
+    repetition_floor_ = -1;
     recompute_hashes();
 }
 
@@ -162,6 +163,7 @@ bool Board::set_fen(const std::string& fen_raw) {
     quiet_plies_ = std::max(0, new_quiet);
     history_.clear();
     history_len_ = 0;
+    repetition_floor_ = -1;
     recompute_hashes();
     return true;
 }
@@ -335,7 +337,7 @@ bool Board::is_repetition(int search_ply) const {
     int count = 0;
     int search_start = history_len_ - search_ply;
     for (int i = history_len_ - 2; i >= history_len_ - lookback; i -= 2) {
-        if (i < repetition_floor_) continue;
+        if (i <= repetition_floor_) continue;
         if (history_[i].hash == hash_) {
             ++count;
             // Inside the search tree, 2-fold repetition is treated as a draw immediately
