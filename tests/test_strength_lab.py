@@ -1,5 +1,8 @@
+import hashlib
 import json
 import math
+import shutil
+import subprocess
 import sys
 import tempfile
 import textwrap
@@ -265,6 +268,56 @@ class StrengthLabTests(unittest.TestCase):
         result = lab.play_game(a, b, [], True, 1, 1, 100, None, 200)
         self.assertEqual(result.result, 0.0)
         self.assertTrue(result.termination.startswith("illegal-move:A:"))
+
+    def test_engine_provenance_records_revision_cleanliness_and_binary_hash(self):
+        if shutil.which("git") is None:
+            self.skipTest("git is required for provenance integration test")
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            binary = root / "aegis-checkers"
+            binary.write_bytes(b"synthetic engine executable")
+
+            subprocess.run(["git", "init"], cwd=root, check=True, capture_output=True)
+            subprocess.run(
+                ["git", "config", "user.name", "Strength Lab Tests"],
+                cwd=root, check=True, capture_output=True,
+            )
+            subprocess.run(
+                ["git", "config", "user.email", "strength-lab@example.invalid"],
+                cwd=root, check=True, capture_output=True,
+            )
+            subprocess.run(["git", "add", "aegis-checkers"], cwd=root, check=True)
+            subprocess.run(
+                ["git", "commit", "-m", "baseline fixture"],
+                cwd=root, check=True, capture_output=True,
+            )
+
+            clean = lab.engine_provenance(["./aegis-checkers"], directory)
+            self.assertRegex(clean["git_commit"], r"^[0-9a-f]{40}$")
+            self.assertFalse(clean["git_dirty"])
+            self.assertEqual(clean["git_describe"], clean["git_commit"])
+            self.assertEqual(clean["executable_path"], str(binary.resolve()))
+            self.assertEqual(
+                clean["executable_sha256"],
+                hashlib.sha256(binary.read_bytes()).hexdigest(),
+            )
+
+            (root / "untracked-result.txt").write_text("uncommitted", encoding="utf-8")
+            dirty = lab.engine_provenance(["./aegis-checkers"], directory)
+            self.assertTrue(dirty["git_dirty"])
+
+    def test_engine_provenance_handles_non_repository_working_directory(self):
+        with tempfile.TemporaryDirectory() as directory:
+            executable = Path(directory) / "engine"
+            executable.write_bytes(b"engine")
+            provenance = lab.engine_provenance(["./engine"], directory)
+            self.assertIsNone(provenance["git_commit"])
+            self.assertIsNone(provenance["git_dirty"])
+            self.assertEqual(
+                provenance["executable_sha256"],
+                hashlib.sha256(executable.read_bytes()).hexdigest(),
+            )
 
     def test_engine_process_handshake_fen_and_bestmove(self):
         with tempfile.TemporaryDirectory() as directory:
