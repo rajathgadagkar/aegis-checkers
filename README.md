@@ -255,7 +255,8 @@ cmake --build ../aegis-checkers-v2.4.0/build-strength-lab --parallel
 python3 scripts/strength_lab.py ./build-strength-lab/aegis-checkers ./build-strength-lab/aegis-checkers \
   --cwd-a "$PWD" --cwd-b "$PWD/../aegis-checkers-v2.4.0" \
   --label-a "main-$(git rev-parse --short HEAD)" --label-b "v2.4.0" \
-  --opening-suite book --pairs 236 --nodes 50000 --seed 20261230 --require-clean \
+  --opening-suite book --pairs 236 --nodes 50000 --seed 20261230 \
+  --opt-a UseNullMovePruning=false --require-clean \
   --output results/main-vs-v2.4.0-book-50k.jsonl \
   --summary results/main-vs-v2.4.0-book-50k-summary.json
 ```
