@@ -319,6 +319,38 @@ class StrengthLabTests(unittest.TestCase):
                 hashlib.sha256(executable.read_bytes()).hexdigest(),
             )
 
+    def test_require_clean_refuses_dirty_engine_checkouts(self):
+        if shutil.which("git") is None:
+            self.skipTest("git is required for provenance integration test")
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "tracked.txt").write_text("baseline", encoding="utf-8")
+            subprocess.run(["git", "init"], cwd=root, check=True, capture_output=True)
+            subprocess.run(
+                ["git", "config", "user.name", "Strength Lab Tests"],
+                cwd=root, check=True, capture_output=True,
+            )
+            subprocess.run(
+                ["git", "config", "user.email", "strength-lab@example.invalid"],
+                cwd=root, check=True, capture_output=True,
+            )
+            subprocess.run(["git", "add", "tracked.txt"], cwd=root, check=True)
+            subprocess.run(
+                ["git", "commit", "-m", "baseline fixture"],
+                cwd=root, check=True, capture_output=True,
+            )
+            (root / "untracked.txt").write_text("dirty", encoding="utf-8")
+
+            args = lab.build_parser().parse_args([
+                "./missing-engine", "./missing-engine",
+                "--cwd-a", directory, "--cwd-b", directory, "--require-clean",
+            ])
+            with self.assertRaisesRegex(
+                lab.StrengthLabError, "checkout has uncommitted or untracked changes"
+            ):
+                lab.run(args)
+
     def test_engine_process_handshake_fen_and_bestmove(self):
         with tempfile.TemporaryDirectory() as directory:
             stub = Path(directory) / "fake_engine.py"
