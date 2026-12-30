@@ -146,6 +146,7 @@ AegisCheckers implements a non-blocking, dedicated-thread UCI-style Checkers pro
 | `Threads` | `spin` | `1` | `1 - 64` | Number of Lazy SMP search threads |
 | `MultiPV` | `spin` | `1` | `1 - 64` | Number of ranked principal variation lines |
 | `UseNNUE` | `check` | `true` | `true / false` | Enable `(128 -> 256)x2 -> 8` lazy SIMD SCReLU NNUE (auto-falls back to HCE if missing) |
+| `UseNullMovePruning` | `check` | `false` | `true / false` | Enable experimental null-move pruning; disabled by default due to draughts tempo/zugzwang risk |
 | `EvalFile` | `string` | `networks/aegis-ck-v5.nnue` | file path | Path to an `AEGISCK2` / `AEGISCK1` quantized NNUE network |
 | `OwnBook` | `check` | `true` | `true / false` | Use built-in Grandmaster 3-move ballot &amp; classical opening book |
 | `BookBestMove` | `check` | `false` | `true / false` | Always play the highest-weight book move |
