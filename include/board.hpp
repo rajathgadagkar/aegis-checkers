@@ -18,6 +18,7 @@ struct UndoState {
     uint64_t king_hash;
     int quiet_plies;
     Color side;
+    int repetition_floor;
 };
 
 class Board {
@@ -74,6 +75,8 @@ public:
     void recompute_hashes();
 
 private:
+    friend struct BoardTestAccess;
+
     Bitboard bp_ = 0;
     Bitboard wp_ = 0;
     Bitboard kings_ = 0;
@@ -85,6 +88,10 @@ private:
 
     std::vector<UndoState> history_;
     int history_len_ = 0;
+
+    // History entries at or before this artificial null-move boundary
+    // are excluded from repetition detection. -1 means no active boundary.
+    int repetition_floor_ = -1;
 };
 
 } // namespace checkers

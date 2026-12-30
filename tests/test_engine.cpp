@@ -43,6 +43,68 @@ struct SearcherTestAccess {
                w.prev_corr_hist[BLACK][7][8] == 0;
     }
 };
+struct BoardTestAccess {
+    static bool repetition_boundary_scan_is_correct() {
+        Board board;
+        const uint64_t current_hash = board.hash_;
+
+        // Simulate a six-ply history with a matching candidate exactly at
+        // the artificial null boundary (index 2). That candidate must be
+        // ignored even when it falls inside the current search window.
+        board.history_.clear();
+        for (int i = 0; i < 6; ++i) {
+            UndoState state{};
+            state.hash = current_hash ^ 1ULL;
+            board.history_.push_back(state);
+        }
+        board.history_[2].hash = current_hash;
+        board.history_len_ = static_cast<int>(board.history_.size());
+        board.quiet_plies_ = 6;
+        board.repetition_floor_ = 2;
+
+        const bool pre_boundary_ignored = !board.is_repetition(4);
+
+        // A matching position strictly after the boundary must still be
+        // detected as a twofold repetition within the current search.
+        board.history_[4].hash = current_hash;
+        const bool post_boundary_detected = board.is_repetition(2);
+        return pre_boundary_ignored && post_boundary_detected;
+    }
+
+    static bool nested_null_restores_boundary() {
+        Board board;
+        if (board.repetition_floor_ != -1) return false;
+
+        board.make_null_move();
+        const int outer_floor = board.repetition_floor_;
+        if (outer_floor != 1) return false;
+
+        board.make_null_move();
+        if (board.repetition_floor_ != 2) return false;
+
+        board.unmake_null_move();
+        if (board.repetition_floor_ != outer_floor) return false;
+
+        board.unmake_null_move();
+        return board.repetition_floor_ == -1;
+    }
+
+    static bool reset_clears_boundary() {
+        Board board;
+        board.make_null_move();
+        if (board.repetition_floor_ < 0) return false;
+
+        board.set_raw(BB_BLACK_START, BB_WHITE_START, 0, BLACK, 0);
+        if (board.repetition_floor_ != -1) return false;
+
+        board.make_null_move();
+        if (board.repetition_floor_ < 0) return false;
+
+        if (!board.set_fen("B:W21,22:B1,2")) return false;
+        return board.repetition_floor_ == -1 && board.game_ply() == 0;
+    }
+};
+
 } // namespace checkers
 
 static int g_passed = 0;
@@ -208,6 +270,56 @@ int main() {
         CHECK(b.to_fen() == start_fen, "extended-history unmake restores the complete board");
         CHECK(b.hash() == start_hash && b.side_to_move() == start_side,
               "extended-history unmake restores hash and side to move");
+    }
+
+
+    // Repetition history must not cross an artificial null-move boundary.
+    {
+        const char* cycle[] = {"1-5", "2-6", "5-1", "6-2"};
+        Board legal;
+        CHECK(legal.set_fen("B:WK2:BK1"),
+              "parse minimal legal repetition position");
+
+        int made = 0;
+        for (const char* pdn : cycle) {
+            Move move;
+            if (!legal.parse_move(pdn, move)) {
+                CHECK(false, "minimal ordinary repetition cycle is legal");
+                break;
+            }
+            legal.make_move(move);
+            ++made;
+        }
+        CHECK(made == 4, "minimal ordinary repetition cycle completed");
+        if (made == 4) {
+            CHECK(!legal.is_repetition(0),
+                  "two occurrences are not yet a game threefold draw");
+            CHECK(legal.is_repetition(4),
+                  "ordinary search twofold repetition is detected");
+
+            int second_cycle = 0;
+            for (const char* pdn : cycle) {
+                Move move;
+                if (!legal.parse_move(pdn, move)) {
+                    CHECK(false, "second minimal repetition cycle is legal");
+                    break;
+                }
+                legal.make_move(move);
+                ++second_cycle;
+            }
+            CHECK(second_cycle == 4, "second minimal repetition cycle completed");
+            if (second_cycle == 4) {
+                CHECK(legal.is_repetition(0),
+                      "ordinary game threefold repetition remains detected");
+            }
+        }
+
+        CHECK(BoardTestAccess::repetition_boundary_scan_is_correct(),
+              "pre-null repetition candidate is ignored while post-null candidate is detected");
+        CHECK(BoardTestAccess::nested_null_restores_boundary(),
+              "nested null moves restore the repetition boundary index");
+        CHECK(BoardTestAccess::reset_clears_boundary(),
+              "set_raw and set_fen clear the artificial repetition boundary");
     }
 
     // 8. Exact Retrograde Tablebase verification
