@@ -71,6 +71,7 @@ public:
     void set_threads(int threads);
     void set_multipv(int n);
     void set_rule40(bool enabled);
+    void set_null_move_pruning(bool enabled);
     void set_move_overhead(int ms);
     void set_info_callback(InfoCallback cb);
     void clear_tt();
@@ -155,6 +156,8 @@ private:
     int num_threads_ = 1;
     int multipv_ = 1;
     bool rule40_ = true;
+    // Null-move pruning is opt-in: artificial pass moves can be unreliable in draughts.
+    bool use_null_move_pruning_ = false;
     int move_overhead_ms_ = 25;
     InfoCallback info_cb_;
 
