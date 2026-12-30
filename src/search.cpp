@@ -124,6 +124,9 @@ void Searcher::set_threads(int threads) {
 
 void Searcher::set_multipv(int n) { multipv_ = std::clamp(n, 1, 64); }
 void Searcher::set_rule40(bool enabled) { rule40_ = enabled; }
+void Searcher::set_null_move_pruning(bool enabled) {
+    use_null_move_pruning_ = enabled;
+}
 void Searcher::set_move_overhead(int ms) { move_overhead_ms_ = std::clamp(ms, 0, 5000); }
 void Searcher::set_info_callback(InfoCallback cb) { info_cb_ = std::move(cb); }
 void Searcher::clear_tt() { tt_.clear(); }
@@ -445,7 +448,7 @@ int Searcher::negamax(Worker& w, Board& b, int depth, int alpha, int beta, int p
     }
 
     // Verification-Guarded Null-Move Pruning (middlegame only: >= 5 men guards against tempo/zugzwang)
-    if (!is_pv && !in_capture && !has_excluded && allow_null &&
+    if (use_null_move_pruning_ && !is_pv && !in_capture && !has_excluded && allow_null &&
         depth >= 5 && eval >= beta && b.man_count(us) >= 5 &&
         std::abs(beta) < SCORE_TB_WIN_IN_MAX) {
         int R = 2 + depth / 4 + std::min(2, (eval - beta) / 180);
