@@ -21,6 +21,9 @@ namespace checkers {
 // Narrow friend access for unit-testing horizon behavior without making
 // qsearch or Worker part of the public engine API.
 struct SearcherTestAccess {
+    static bool null_move_pruning_enabled(const Searcher& search) {
+        return search.use_null_move_pruning_;
+    }
     static int qsearch(Searcher& search, Board& board, int ply = 0) {
         auto worker = std::make_unique<Searcher::Worker>();
         worker->acc_stack.reset_root(board);
@@ -140,6 +143,16 @@ int main() {
         Searcher searcher(4, 1);
         CHECK(SearcherTestAccess::reset_clears_learning(searcher),
               "new-game reset clears all learned search histories");
+
+        Searcher nmp_searcher(4, 1);
+        CHECK(!SearcherTestAccess::null_move_pruning_enabled(nmp_searcher),
+              "null-move pruning is disabled by default");
+        nmp_searcher.set_null_move_pruning(true);
+        CHECK(SearcherTestAccess::null_move_pruning_enabled(nmp_searcher),
+              "null-move pruning can be enabled explicitly");
+        nmp_searcher.set_null_move_pruning(false);
+        CHECK(!SearcherTestAccess::null_move_pruning_enabled(nmp_searcher),
+              "null-move pruning can be disabled explicitly");
     }
 
     // 1. Perft exactness (OEIS A005163 / English Draughts)
