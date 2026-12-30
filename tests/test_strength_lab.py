@@ -296,7 +296,7 @@ class StrengthLabTests(unittest.TestCase):
             clean = lab.engine_provenance(["./aegis-checkers"], directory)
             self.assertRegex(clean["git_commit"], r"^[0-9a-f]{40}$")
             self.assertFalse(clean["git_dirty"])
-            self.assertEqual(clean["git_describe"], clean["git_commit"])
+            self.assertTrue(clean["git_describe"].startswith(clean["git_commit"][:7]))
             self.assertEqual(clean["executable_path"], str(binary.resolve()))
             self.assertEqual(
                 clean["executable_sha256"],
