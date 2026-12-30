@@ -260,7 +260,7 @@ python3 scripts/strength_lab.py ./build-strength-lab/aegis-checkers ./build-stre
   --summary results/main-vs-v2.4.0-book-50k-summary.json
 ```
 
-The same relative binary path is intentional: `--cwd-a` and `--cwd-b` make it resolve inside each checkout, with that revision's own `networks/` and `tablebases/` assets. Start with 30 paired match sets (60 games). The default `baseline` suite contains 14 distinct opening lines. Use `--opening-suite extended` to select the 32-line suite (14 baseline + 18 additional two-ply ballot positions):
+The same relative binary path is intentional: `--cwd-a` and `--cwd-b` make it resolve inside each checkout, with that revision's own `networks/` and `tablebases/` assets. The canonical baseline above covers all 236 book-derived opening prefixes (472 games). For a quicker smoke comparison, use 30 paired match sets (60 games). The default `baseline` suite contains 14 distinct opening lines. Use `--opening-suite extended` to select the 32-line suite (14 baseline + 18 additional two-ply ballot positions):
 
 ```bash
 python3 scripts/strength_lab.py ./build-strength-lab/aegis-checkers ./build-strength-lab/aegis-checkers \
