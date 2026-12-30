@@ -4,16 +4,21 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
+import os
+import platform
 import queue
 import random
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import threading
 import time
+from datetime import datetime, timezone
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Optional, Sequence
@@ -65,6 +70,75 @@ class EngineExited(StrengthLabError):
 
 class EngineProtocolError(StrengthLabError):
     pass
+
+
+def _git_output(repository_root: Path, *arguments: str) -> Optional[str]:
+    """Run a bounded, read-only Git query; return None outside a usable checkout."""
+    try:
+        completed = subprocess.run(
+            ["git", "-C", str(repository_root), *arguments],
+            check=True, capture_output=True, text=True, timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return completed.stdout.strip()
+
+
+def _sha256_file(path: Path) -> Optional[str]:
+    """Return a streaming SHA-256 digest, or None if the file is unavailable."""
+    digest = hashlib.sha256()
+    try:
+        with path.open("rb") as stream:
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(chunk)
+    except OSError:
+        return None
+    return digest.hexdigest()
+
+
+def engine_provenance(command: Sequence[str], cwd: Optional[str]) -> dict[str, Any]:
+    """Capture source revision, worktree cleanliness, and executable identity."""
+    working_directory = Path(cwd or Path.cwd()).expanduser().resolve()
+    executable_token = Path(command[0]).expanduser()
+    if executable_token.is_absolute():
+        executable = executable_token
+    else:
+        local_candidate = working_directory / executable_token
+        executable = local_candidate if local_candidate.is_file() else None
+        if executable is None:
+            located = shutil.which(command[0])
+            executable = Path(located) if located else None
+    if executable is not None:
+        try:
+            executable = executable.resolve()
+        except OSError:
+            pass
+
+    repository_root_text = _git_output(working_directory, "rev-parse", "--show-toplevel")
+    repository_root = Path(repository_root_text) if repository_root_text else None
+    git_status = (
+        _git_output(repository_root, "status", "--porcelain", "--untracked-files=normal")
+        if repository_root is not None else None
+    )
+    return {
+        "working_directory": str(working_directory),
+        "repository_root": str(repository_root) if repository_root is not None else None,
+        "git_commit": (
+            _git_output(repository_root, "rev-parse", "HEAD")
+            if repository_root is not None else None
+        ),
+        "git_branch": (
+            _git_output(repository_root, "branch", "--show-current") or None
+            if repository_root is not None else None
+        ),
+        "git_describe": (
+            _git_output(repository_root, "describe", "--tags", "--always", "--dirty")
+            if repository_root is not None else None
+        ),
+        "git_dirty": None if git_status is None else bool(git_status),
+        "executable_path": str(executable) if executable is not None else None,
+        "executable_sha256": _sha256_file(executable) if executable is not None else None,
+    }
 
 
 @dataclass(frozen=True)
@@ -714,6 +788,10 @@ def build_parser() -> argparse.ArgumentParser:
     search.add_argument("--movetime-ms", type=int, default=100, help="time per move (default: 100 ms)")
     search.add_argument("--nodes", type=int, help="node budget per move")
     parser.add_argument("--timeout", type=float, default=30.0, help="engine response timeout in seconds")
+    parser.add_argument(
+        "--require-clean", action="store_true",
+        help="abort unless both engine checkouts are clean Git worktrees",
+    )
     parser.add_argument("--cwd-a", help="working directory for engine A (loads its relative NNUE/tablebase files)")
     parser.add_argument("--cwd-b", help="working directory for engine B (loads its relative NNUE/tablebase files)")
     parser.add_argument("--label-a", help="human-readable candidate revision label recorded in metadata")
@@ -767,6 +845,21 @@ def run(args: argparse.Namespace) -> Optional[Summary]:
 
     options_a = options_with_defaults(args.opt_a)
     options_b = options_with_defaults(args.opt_b)
+    provenance_a = engine_provenance(command_a, args.cwd_a)
+    provenance_b = engine_provenance(command_b, args.cwd_b)
+    if args.require_clean:
+        for label, provenance in (("A", provenance_a), ("B", provenance_b)):
+            if provenance["git_commit"] is None or provenance["git_dirty"] is None:
+                raise StrengthLabError(
+                    f"Engine {label} checkout is not a readable Git repository; "
+                    "--require-clean cannot verify it"
+                )
+            if provenance["git_dirty"]:
+                raise StrengthLabError(
+                    f"Engine {label} checkout has uncommitted or untracked changes; "
+                    "--require-clean requires a clean worktree"
+                )
+    run_started_utc = datetime.now(timezone.utc).isoformat(timespec="seconds")
     if args.validate_openings_only:
         openings = (
             extract_book_openings(args.book_path)
@@ -804,7 +897,18 @@ def run(args: argparse.Namespace) -> Optional[Summary]:
 
         with output_path.open("w", encoding="utf-8") as stream:
             metadata = {
-                "type": "metadata", "engine_a": command_a, "engine_b": command_b,
+                "type": "metadata",
+                "run_started_utc": run_started_utc,
+                "runtime": {
+                    "python": platform.python_version(),
+                    "system": platform.system(),
+                    "release": platform.release(),
+                    "machine": platform.machine(),
+                    "implementation": platform.python_implementation(),
+                },
+                "engine_a_provenance": provenance_a,
+                "engine_b_provenance": provenance_b,
+                "engine_a": command_a, "engine_b": command_b,
                 "engine_a_id_name": engine_a.engine_name,
                 "engine_a_id_author": engine_a.engine_author,
                 "engine_a_startup_info": engine_a.startup_info,
@@ -848,7 +952,7 @@ def run(args: argparse.Namespace) -> Optional[Summary]:
                     )
 
             summary = summarize(results)
-            payload = {"type": "summary", **summary.to_dict()}
+            payload = {"type": "summary", **summary.to_dict(), "run_metadata": metadata}
             stream.write(json.dumps(payload, sort_keys=True) + "\n")
             stream.flush()
             summary_path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
