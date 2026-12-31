@@ -192,6 +192,8 @@ python3 scripts/strength_lab.py ./build-strength-lab/aegis-checkers ./build-stre
   --summary results/v2.5-vs-v2.4-summary.json
 ```
 
+For a release-quality reference run, prefer a fixed node budget and pass `--require-clean`. The runner records each checkout's Git commit, branch/tag description and clean/dirty state, the resolved executable path and SHA-256, plus Python and host runtime details. The standalone JSON summary embeds the same run metadata as the JSONL log. `--require-clean` aborts before games if either checkout is not a readable, clean Git worktree.
+
 The first engine (candidate A) is also the referee and must implement the diagnostic `fen` and `validate` commands. The validator reports how many replayed PDN moves were actually applied, so an illegal or unparsed move cannot pass merely because the side-to-move alternates. The second engine may be an older UCI-compatible release without these diagnostics; its moves are replayed and validated by A.
 
 Before a match, the runner preflights every distinct opening selected for that run. To check the **entire** book-derived suite without playing any games, run:
@@ -253,12 +255,13 @@ cmake --build ../aegis-checkers-v2.4.0/build-strength-lab --parallel
 python3 scripts/strength_lab.py ./build-strength-lab/aegis-checkers ./build-strength-lab/aegis-checkers \
   --cwd-a "$PWD" --cwd-b "$PWD/../aegis-checkers-v2.4.0" \
   --label-a "main-$(git rev-parse --short HEAD)" --label-b "v2.4.0" \
-  --pairs 30 --movetime-ms 100 --seed 20261220 \
-  --output results/main-vs-v2.4.0.jsonl \
-  --summary results/main-vs-v2.4.0-summary.json
+  --opening-suite book --pairs 236 --nodes 50000 --seed 20261230 \
+  --opt-a UseNullMovePruning=false --require-clean \
+  --output results/main-vs-v2.4.0-book-50k.jsonl \
+  --summary results/main-vs-v2.4.0-book-50k-summary.json
 ```
 
-The same relative binary path is intentional: `--cwd-a` and `--cwd-b` make it resolve inside each checkout, with that revision's own `networks/` and `tablebases/` assets. Start with 30 paired match sets (60 games). The default `baseline` suite contains 14 distinct opening lines. Use `--opening-suite extended` to select the 32-line suite (14 baseline + 18 additional two-ply ballot positions):
+The same relative binary path is intentional: `--cwd-a` and `--cwd-b` make it resolve inside each checkout, with that revision's own `networks/` and `tablebases/` assets. The canonical baseline above covers all 236 book-derived opening prefixes (472 games). For a quicker smoke comparison, use 30 paired match sets (60 games). The default `baseline` suite contains 14 distinct opening lines. Use `--opening-suite extended` to select the 32-line suite (14 baseline + 18 additional two-ply ballot positions):
 
 ```bash
 python3 scripts/strength_lab.py ./build-strength-lab/aegis-checkers ./build-strength-lab/aegis-checkers \
