@@ -29,19 +29,19 @@ struct SearcherTestAccess {
     }
     static NullMoveStats probe_nmp(Searcher& search, Board board, int depth,
                                    int alpha, int beta) {
-        Searcher::Worker worker;
-        worker.acc_stack.reset_root(board);
-        search.negamax(worker, board, depth, alpha, beta, 0, false);
+        auto worker = std::make_unique<Searcher::Worker>();
+        worker->acc_stack.reset_root(board);
+        search.negamax(*worker, board, depth, alpha, beta, 0, false);
         NullMoveStats stats;
-        stats.attempts = worker.nmp_attempts.load(std::memory_order_relaxed);
-        stats.fail_highs = worker.nmp_fail_highs.load(std::memory_order_relaxed);
-        stats.shallow_cutoffs = worker.nmp_shallow_cutoffs.load(std::memory_order_relaxed);
+        stats.attempts = worker->nmp_attempts.load(std::memory_order_relaxed);
+        stats.fail_highs = worker->nmp_fail_highs.load(std::memory_order_relaxed);
+        stats.shallow_cutoffs = worker->nmp_shallow_cutoffs.load(std::memory_order_relaxed);
         stats.verification_attempts =
-            worker.nmp_verification_attempts.load(std::memory_order_relaxed);
+            worker->nmp_verification_attempts.load(std::memory_order_relaxed);
         stats.verification_passes =
-            worker.nmp_verification_passes.load(std::memory_order_relaxed);
+            worker->nmp_verification_passes.load(std::memory_order_relaxed);
         stats.verification_rejects =
-            worker.nmp_verification_rejects.load(std::memory_order_relaxed);
+            worker->nmp_verification_rejects.load(std::memory_order_relaxed);
         return stats;
     }
     static int qsearch(Searcher& search, Board& board, int ply = 0) {
