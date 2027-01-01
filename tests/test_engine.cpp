@@ -22,7 +22,27 @@ namespace checkers {
 // qsearch or Worker part of the public engine API.
 struct SearcherTestAccess {
     static bool null_move_pruning_enabled(const Searcher& search) {
-        return search.use_null_move_pruning_;
+        return search.null_move_pruning_mode_ != NullMovePruningMode::Off;
+    }
+    static NullMovePruningMode null_move_pruning_mode(const Searcher& search) {
+        return search.null_move_pruning_mode_;
+    }
+    static NullMoveStats probe_nmp(Searcher& search, Board board, int depth,
+                                   int alpha, int beta) {
+        auto worker = std::make_unique<Searcher::Worker>();
+        worker->acc_stack.reset_root(board);
+        search.negamax(*worker, board, depth, alpha, beta, 0, false);
+        NullMoveStats stats;
+        stats.attempts = worker->nmp_attempts.load(std::memory_order_relaxed);
+        stats.fail_highs = worker->nmp_fail_highs.load(std::memory_order_relaxed);
+        stats.shallow_cutoffs = worker->nmp_shallow_cutoffs.load(std::memory_order_relaxed);
+        stats.verification_attempts =
+            worker->nmp_verification_attempts.load(std::memory_order_relaxed);
+        stats.verification_passes =
+            worker->nmp_verification_passes.load(std::memory_order_relaxed);
+        stats.verification_rejects =
+            worker->nmp_verification_rejects.load(std::memory_order_relaxed);
+        return stats;
     }
     static int qsearch(Searcher& search, Board& board, int ply = 0) {
         auto worker = std::make_unique<Searcher::Worker>();
@@ -145,14 +165,43 @@ int main() {
               "new-game reset clears all learned search histories");
 
         Searcher nmp_searcher(4, 1);
-        CHECK(!SearcherTestAccess::null_move_pruning_enabled(nmp_searcher),
+        CHECK(SearcherTestAccess::null_move_pruning_mode(nmp_searcher) ==
+                  NullMovePruningMode::Off,
               "null-move pruning is disabled by default");
         nmp_searcher.set_null_move_pruning(true);
-        CHECK(SearcherTestAccess::null_move_pruning_enabled(nmp_searcher),
-              "null-move pruning can be enabled explicitly");
+        CHECK(SearcherTestAccess::null_move_pruning_mode(nmp_searcher) ==
+                  NullMovePruningMode::Standard,
+              "legacy null-move switch selects standard mode");
+        nmp_searcher.set_null_move_pruning_mode(NullMovePruningMode::Conservative);
+        CHECK(SearcherTestAccess::null_move_pruning_enabled(nmp_searcher) &&
+                  SearcherTestAccess::null_move_pruning_mode(nmp_searcher) ==
+                      NullMovePruningMode::Conservative,
+              "conservative null-move mode can be selected explicitly");
         nmp_searcher.set_null_move_pruning(false);
         CHECK(!SearcherTestAccess::null_move_pruning_enabled(nmp_searcher),
-              "null-move pruning can be disabled explicitly");
+              "legacy null-move switch disables every NMP mode");
+
+        Board nmp_board;
+        nmp_board.set_startpos();
+        Searcher conservative_probe(4, 1);
+        conservative_probe.set_null_move_pruning_mode(NullMovePruningMode::Conservative);
+        const NullMoveStats conservative_stats =
+            SearcherTestAccess::probe_nmp(conservative_probe, nmp_board, 7, -201, -200);
+        CHECK(conservative_stats.attempts > 0,
+              "conservative NMP attempts are instrumented on eligible middlegame nodes");
+        CHECK(conservative_stats.verification_attempts == conservative_stats.fail_highs,
+              "conservative NMP verifies every null-search fail-high");
+        CHECK(conservative_stats.shallow_cutoffs == 0,
+              "conservative NMP never accepts an unverified shallow cutoff");
+
+        Searcher standard_probe(4, 1);
+        standard_probe.set_null_move_pruning_mode(NullMovePruningMode::Standard);
+        const NullMoveStats standard_stats =
+            SearcherTestAccess::probe_nmp(standard_probe, nmp_board, 7, -201, -200);
+        CHECK(standard_stats.shallow_cutoffs == standard_stats.fail_highs,
+              "standard shallow NMP fail-highs retain the legacy shortcut");
+        CHECK(standard_stats.verification_attempts == 0,
+              "standard shallow NMP does not run high-depth verification");
     }
 
     // 1. Perft exactness (OEIS A005163 / English Draughts)

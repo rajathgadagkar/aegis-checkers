@@ -125,7 +125,14 @@ void Searcher::set_threads(int threads) {
 void Searcher::set_multipv(int n) { multipv_ = std::clamp(n, 1, 64); }
 void Searcher::set_rule40(bool enabled) { rule40_ = enabled; }
 void Searcher::set_null_move_pruning(bool enabled) {
-    use_null_move_pruning_ = enabled;
+    set_null_move_pruning_mode(enabled ? NullMovePruningMode::Standard
+                                       : NullMovePruningMode::Off);
+}
+void Searcher::set_null_move_pruning_mode(NullMovePruningMode mode) {
+    null_move_pruning_mode_ = mode;
+}
+NullMovePruningMode Searcher::null_move_pruning_mode() const {
+    return null_move_pruning_mode_;
 }
 void Searcher::set_move_overhead(int ms) { move_overhead_ms_ = std::clamp(ms, 0, 5000); }
 void Searcher::set_info_callback(InfoCallback cb) { info_cb_ = std::move(cb); }
@@ -447,11 +454,22 @@ int Searcher::negamax(Worker& w, Board& b, int depth, int alpha, int beta, int p
         if (qs <= alpha) return qs;
     }
 
-    // Verification-Guarded Null-Move Pruning (middlegame only: >= 5 men guards against tempo/zugzwang)
-    if (use_null_move_pruning_ && !is_pv && !in_capture && !has_excluded && allow_null &&
-        depth >= 5 && eval >= beta && b.man_count(us) >= 5 &&
+    // Verification-Guarded Null-Move Pruning. Conservative mode raises the
+    // eligibility bar, uses a smaller reduction, and verifies every fail-high.
+    const bool nmp_conservative =
+        null_move_pruning_mode_ == NullMovePruningMode::Conservative;
+    const int nmp_min_depth = nmp_conservative ? 7 : 5;
+    const int nmp_min_men = nmp_conservative ? 6 : 5;
+    const int nmp_eval_margin = nmp_conservative ? 100 : 0;
+    if (null_move_pruning_mode_ != NullMovePruningMode::Off &&
+        !is_pv && !in_capture && !has_excluded && allow_null &&
+        depth >= nmp_min_depth && eval >= beta + nmp_eval_margin &&
+        b.man_count(us) >= nmp_min_men &&
         std::abs(beta) < SCORE_TB_WIN_IN_MAX) {
-        int R = 2 + depth / 4 + std::min(2, (eval - beta) / 180);
+        w.nmp_attempts.fetch_add(1, std::memory_order_relaxed);
+        const int R = nmp_conservative
+            ? 1 + depth / 5 + std::min(1, (eval - beta) / 240)
+            : 2 + depth / 4 + std::min(2, (eval - beta) / 180);
         w.move_stack[ply] = Move::null_move();
         w.pt_stack[ply] = MAN;
         w.acc_stack.push_null(ply);
@@ -463,13 +481,25 @@ int Searcher::negamax(Worker& w, Board& b, int depth, int alpha, int beta, int p
         if (should_stop()) return 0;
 
         if (nsc >= beta) {
+            w.nmp_fail_highs.fetch_add(1, std::memory_order_relaxed);
+            if (!nmp_conservative && depth < 10) {
+                w.nmp_shallow_cutoffs.fetch_add(1, std::memory_order_relaxed);
+                if (nsc >= SCORE_TB_WIN_IN_MAX) nsc = beta;
+                return nsc;
+            }
+
+            // Standard mode verifies at depth >= 10. Conservative mode always
+            // verifies, including shallow fail-highs, before accepting a cutoff.
+            w.nmp_verification_attempts.fetch_add(1, std::memory_order_relaxed);
             if (nsc >= SCORE_TB_WIN_IN_MAX) nsc = beta;
-            if (depth < 10) return nsc;
-            // Null-move verification search at high depth
-            int vsc = negamax(w, b, depth - R, beta - 1, beta, ply, false, false,
-                               nullptr, Move::null_move(), stack_depth + 1);
+            int vsc = negamax(w, b, std::max(0, depth - R), beta - 1, beta, ply,
+                              false, false, nullptr, Move::null_move(), stack_depth + 1);
             if (should_stop()) return 0;
-            if (vsc >= beta) return nsc;
+            if (vsc >= beta) {
+                w.nmp_verification_passes.fetch_add(1, std::memory_order_relaxed);
+                return nsc;
+            }
+            w.nmp_verification_rejects.fetch_add(1, std::memory_order_relaxed);
         }
     }
 
@@ -832,6 +862,12 @@ void Searcher::worker_loop(int worker_idx) {
         Worker& w = *workers_[worker_idx];
         w.nodes.store(0, std::memory_order_relaxed);
         w.tbhits.store(0, std::memory_order_relaxed);
+        w.nmp_attempts.store(0, std::memory_order_relaxed);
+        w.nmp_fail_highs.store(0, std::memory_order_relaxed);
+        w.nmp_shallow_cutoffs.store(0, std::memory_order_relaxed);
+        w.nmp_verification_attempts.store(0, std::memory_order_relaxed);
+        w.nmp_verification_passes.store(0, std::memory_order_relaxed);
+        w.nmp_verification_rejects.store(0, std::memory_order_relaxed);
         w.seldepth = 0;
         w.best_move = Move::null_move();
         w.best_score = 0;
@@ -955,6 +991,12 @@ SearchResult Searcher::search(Board& root, const SearchLimits& limits) {
     Worker& main_w = *workers_[0];
     main_w.nodes.store(0, std::memory_order_relaxed);
     main_w.tbhits.store(0, std::memory_order_relaxed);
+    main_w.nmp_attempts.store(0, std::memory_order_relaxed);
+    main_w.nmp_fail_highs.store(0, std::memory_order_relaxed);
+    main_w.nmp_shallow_cutoffs.store(0, std::memory_order_relaxed);
+    main_w.nmp_verification_attempts.store(0, std::memory_order_relaxed);
+    main_w.nmp_verification_passes.store(0, std::memory_order_relaxed);
+    main_w.nmp_verification_rejects.store(0, std::memory_order_relaxed);
     main_w.seldepth = 0;
     main_w.best_move = root_moves[0];
     main_w.best_score = 0;
@@ -970,6 +1012,12 @@ SearchResult Searcher::search(Board& root, const SearchLimits& limits) {
     for (std::size_t i = 1; i < workers_.size(); ++i) {
         workers_[i]->nodes.store(0, std::memory_order_relaxed);
         workers_[i]->tbhits.store(0, std::memory_order_relaxed);
+        workers_[i]->nmp_attempts.store(0, std::memory_order_relaxed);
+        workers_[i]->nmp_fail_highs.store(0, std::memory_order_relaxed);
+        workers_[i]->nmp_shallow_cutoffs.store(0, std::memory_order_relaxed);
+        workers_[i]->nmp_verification_attempts.store(0, std::memory_order_relaxed);
+        workers_[i]->nmp_verification_passes.store(0, std::memory_order_relaxed);
+        workers_[i]->nmp_verification_rejects.store(0, std::memory_order_relaxed);
     }
 
     const int max_d = std::clamp(limits.max_depth, 1, MAX_PLY - 2);
@@ -1116,6 +1164,12 @@ SearchResult Searcher::search(Board& root, const SearchLimits& limits) {
     for (const auto& wp : workers_) {
         total_nodes += wp->nodes.load(std::memory_order_relaxed);
         total_tbhits += wp->tbhits.load(std::memory_order_relaxed);
+        res.nmp.attempts += wp->nmp_attempts.load(std::memory_order_relaxed);
+        res.nmp.fail_highs += wp->nmp_fail_highs.load(std::memory_order_relaxed);
+        res.nmp.shallow_cutoffs += wp->nmp_shallow_cutoffs.load(std::memory_order_relaxed);
+        res.nmp.verification_attempts += wp->nmp_verification_attempts.load(std::memory_order_relaxed);
+        res.nmp.verification_passes += wp->nmp_verification_passes.load(std::memory_order_relaxed);
+        res.nmp.verification_rejects += wp->nmp_verification_rejects.load(std::memory_order_relaxed);
         if (use_helpers && !wp->best_move.is_null() &&
             (wp->completed_depth > best_w->completed_depth ||
              (wp->completed_depth == best_w->completed_depth && wp->best_score > best_w->best_score))) {

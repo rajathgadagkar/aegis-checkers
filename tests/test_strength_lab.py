@@ -136,6 +136,30 @@ class StrengthLabTests(unittest.TestCase):
         self.assertEqual(first.quiet_plies, 12)
         self.assertEqual(first.repetition_key, second.repetition_key)
 
+    def test_nmp_stats_line_parser_and_aggregation(self):
+        line = (
+            "info string nmp mode=conservative attempts=12 fail_highs=5 "
+            "shallow_cutoffs=0 verification_attempts=5 "
+            "verification_passes=3 verification_rejects=2"
+        )
+        parsed = lab.parse_nmp_stats_line(line)
+        self.assertEqual(parsed["mode"], "conservative")
+        self.assertEqual(parsed["attempts"], 12)
+        self.assertEqual(parsed["verification_passes"], 3)
+        self.assertIsNone(lab.parse_nmp_stats_line("info depth 8 nodes 100"))
+
+        engine = lab.EngineProcess.__new__(lab.EngineProcess)
+        engine.nmp_telemetry = {
+            "searches": 0, "modes": {},
+            **{key: 0 for key in lab.NMP_COUNTER_KEYS},
+        }
+        engine._capture_nmp_telemetry(line)
+        engine._capture_nmp_telemetry(line)
+        self.assertEqual(engine.nmp_telemetry["searches"], 2)
+        self.assertEqual(engine.nmp_telemetry["modes"], {"conservative": 2})
+        self.assertEqual(engine.nmp_telemetry["attempts"], 24)
+        self.assertEqual(engine.nmp_telemetry["verification_rejects"], 4)
+
     def test_fen_parser_rejects_invalid_side(self):
         with self.assertRaises(lab.EngineProtocolError):
             lab.parse_fen("X:W21:B1")

@@ -373,6 +373,40 @@ def summarize(results: Sequence[GameResult]) -> Summary:
     )
 
 
+NMP_COUNTER_KEYS = (
+    "attempts",
+    "fail_highs",
+    "shallow_cutoffs",
+    "verification_attempts",
+    "verification_passes",
+    "verification_rejects",
+)
+
+
+def parse_nmp_stats_line(line: str) -> Optional[dict[str, Any]]:
+    """Parse one machine-readable NMP telemetry line emitted after a search."""
+    prefix = "info string nmp "
+    if not line.startswith(prefix):
+        return None
+    parsed: dict[str, Any] = {}
+    for token in line[len(prefix):].split():
+        if "=" not in token:
+            continue
+        key, value = token.split("=", 1)
+        if key == "mode":
+            parsed[key] = value
+        elif key in NMP_COUNTER_KEYS:
+            try:
+                parsed[key] = int(value)
+            except ValueError as exc:
+                raise EngineProtocolError(f"Malformed NMP counter in line: {line!r}") from exc
+    if "mode" not in parsed or any(key not in parsed for key in NMP_COUNTER_KEYS):
+        raise EngineProtocolError(f"Incomplete NMP telemetry line: {line!r}")
+    if any(parsed[key] < 0 for key in NMP_COUNTER_KEYS):
+        raise EngineProtocolError(f"Negative NMP counter in line: {line!r}")
+    return parsed
+
+
 class EngineProcess:
     """Line-oriented UCI wrapper with bounded waits and EOF detection."""
 
@@ -389,6 +423,11 @@ class EngineProcess:
         self.engine_name: Optional[str] = None
         self.engine_author: Optional[str] = None
         self.startup_info: list[str] = []
+        self.nmp_telemetry: dict[str, Any] = {
+            "searches": 0,
+            "modes": {},
+            **{key: 0 for key in NMP_COUNTER_KEYS},
+        }
         self._closed = False
         self._lines: queue.Queue[Optional[str]] = queue.Queue()
         self._write_lock = threading.Lock()
@@ -515,13 +554,29 @@ class EngineProcess:
         )
         return line.split()[1:]
 
+    def _capture_nmp_telemetry(self, line: str) -> None:
+        parsed = parse_nmp_stats_line(line)
+        if parsed is None:
+            return
+        telemetry = self.nmp_telemetry
+        telemetry["searches"] += 1
+        modes = telemetry["modes"]
+        modes[parsed["mode"]] = modes.get(parsed["mode"], 0) + 1
+        for key in NMP_COUNTER_KEYS:
+            telemetry[key] += parsed[key]
+
     def bestmove(self, moves: Sequence[str], movetime_ms: Optional[int], nodes: Optional[int]) -> str:
         command = "position startpos"
         if moves:
             command += " moves " + " ".join(moves)
         self.send(command)
         self.send(f"go nodes {nodes}" if nodes is not None else f"go movetime {movetime_ms}")
-        line = self._read_until(lambda item: item.startswith("bestmove "), self.timeout, "bestmove")
+
+        def capture_search_info(item: str) -> bool:
+            self._capture_nmp_telemetry(item)
+            return item.startswith("bestmove ")
+
+        line = self._read_until(capture_search_info, self.timeout, "bestmove")
         tokens = line.split()
         if len(tokens) < 2:
             raise EngineProtocolError(f"{self.label} malformed bestmove line: {line!r}")
@@ -951,7 +1006,20 @@ def run(args: argparse.Namespace) -> Optional[Summary]:
                     )
 
             summary = summarize(results)
-            payload = {"type": "summary", **summary.to_dict(), "run_metadata": metadata}
+            nmp_telemetry = {
+                "engine_a": dict(engine_a.nmp_telemetry),
+                "engine_b": dict(engine_b.nmp_telemetry),
+            }
+            stream.write(json.dumps(
+                {"type": "nmp_telemetry", **nmp_telemetry}, sort_keys=True
+            ) + "\n")
+            stream.flush()
+            payload = {
+                "type": "summary",
+                **summary.to_dict(),
+                "nmp_telemetry": nmp_telemetry,
+                "run_metadata": metadata,
+            }
             stream.write(json.dumps(payload, sort_keys=True) + "\n")
             stream.flush()
             summary_path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
