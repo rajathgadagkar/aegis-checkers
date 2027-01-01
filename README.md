@@ -331,3 +331,22 @@ Every major search, speed, and NNUE milestone is measured head-to-head against i
 ## License
 
 GNU General Public License v3.0 (GPLv3) &mdash; see [LICENSE](LICENSE) for full details.
+
+
+## Experimental Null-Move Pruning Modes
+
+The UCI option `NullMovePruningMode` supports `Off` (default), `Standard`,
+and `Conservative`. The legacy boolean `UseNullMovePruning` remains available:
+`true` selects `Standard`, and `false` selects `Off`.
+
+`Conservative` is experimental, not the default. It requires at least depth 7,
+at least six men for the side to move, and a static-evaluation margin of 100
+centipawns above beta. It uses a smaller null reduction and verifies every
+null-search fail-high before allowing a cutoff. Standard mode retains the
+existing depth-5 / five-men eligibility and shallow fail-high shortcut.
+
+After every UCI `go` search, the engine emits an `info string nmp` record with
+attempts, fail-highs, shallow cutoffs, verification attempts, passes, and
+rejects. The strength lab captures and aggregates these records in an
+`nmp_telemetry` JSONL record and in the summary JSON. Older engines that do not
+emit this record remain supported; their telemetry has `searches: 0`.
