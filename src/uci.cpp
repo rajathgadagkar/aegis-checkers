@@ -87,6 +87,7 @@ void UCIEngine::handle_command(const std::string& line) {
         println("option name MultiPV type spin default 1 min 1 max 64");
         println("option name UseNNUE type check default true");
         println("option name UseNullMovePruning type check default false");
+        println("option name NullMovePruningMode type combo default Off var Off var Standard var Conservative");
         println("option name EvalFile type string default networks/aegis-ck-v5.nnue");
         println("option name OwnBook type check default true");
         println("option name BookBestMove type check default false");
@@ -240,6 +241,16 @@ void UCIEngine::handle_setoption(const std::string& args) {
         nnue::set_enabled(value == "true" || value == "1");
     } else if (name == "UseNullMovePruning") {
         searcher_.set_null_move_pruning(value == "true" || value == "1");
+    } else if (name == "NullMovePruningMode") {
+        if (value == "Off" || value == "off") {
+            searcher_.set_null_move_pruning_mode(NullMovePruningMode::Off);
+        } else if (value == "Standard" || value == "standard") {
+            searcher_.set_null_move_pruning_mode(NullMovePruningMode::Standard);
+        } else if (value == "Conservative" || value == "conservative") {
+            searcher_.set_null_move_pruning_mode(NullMovePruningMode::Conservative);
+        } else {
+            println("info string Unknown NullMovePruningMode value: " + value);
+        }
     } else if (name == "EvalFile") {
         if (nnue::load_network(value, false)) {
             println("info string Loaded NNUE: " + value);
@@ -296,6 +307,21 @@ void UCIEngine::handle_go(const std::string& args) {
     Board search_board = board_;
     search_thread_ = std::thread([this, search_board, limits]() mutable {
         SearchResult res = searcher_.search(search_board, limits);
+        const char* nmp_mode = "off";
+        switch (searcher_.null_move_pruning_mode()) {
+            case NullMovePruningMode::Standard: nmp_mode = "standard"; break;
+            case NullMovePruningMode::Conservative: nmp_mode = "conservative"; break;
+            case NullMovePruningMode::Off: break;
+        }
+        std::ostringstream nmp_info;
+        nmp_info << "info string nmp mode=" << nmp_mode
+                 << " attempts=" << res.nmp.attempts
+                 << " fail_highs=" << res.nmp.fail_highs
+                 << " shallow_cutoffs=" << res.nmp.shallow_cutoffs
+                 << " verification_attempts=" << res.nmp.verification_attempts
+                 << " verification_passes=" << res.nmp.verification_passes
+                 << " verification_rejects=" << res.nmp.verification_rejects;
+        println(nmp_info.str());
         println("bestmove " + res.best_move.to_pdn());
     });
 }
@@ -352,6 +378,7 @@ int UCIEngine::run_bench(int depth) {
 
     uint64_t total_nodes = 0;
     uint64_t total_tbhits = 0;
+    NullMoveStats total_nmp;
     auto t0 = std::chrono::steady_clock::now();
 
     for (const auto& fen : fens) {
@@ -363,6 +390,12 @@ int UCIEngine::run_bench(int depth) {
         SearchResult r = searcher_.search(b, lim);
         total_nodes += r.nodes;
         total_tbhits += r.tbhits;
+        total_nmp.attempts += r.nmp.attempts;
+        total_nmp.fail_highs += r.nmp.fail_highs;
+        total_nmp.shallow_cutoffs += r.nmp.shallow_cutoffs;
+        total_nmp.verification_attempts += r.nmp.verification_attempts;
+        total_nmp.verification_passes += r.nmp.verification_passes;
+        total_nmp.verification_rejects += r.nmp.verification_rejects;
     }
 
     auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -376,6 +409,12 @@ int UCIEngine::run_bench(int depth) {
     println("Nodes searched  : " + std::to_string(total_nodes));
     println("TB hits         : " + std::to_string(total_tbhits));
     println("Nodes/second    : " + std::to_string(nps));
+    println("NMP attempts        : " + std::to_string(total_nmp.attempts));
+    println("NMP fail-highs      : " + std::to_string(total_nmp.fail_highs));
+    println("NMP shallow cutoffs : " + std::to_string(total_nmp.shallow_cutoffs));
+    println("NMP verifications   : " + std::to_string(total_nmp.verification_attempts));
+    println("NMP verify passes   : " + std::to_string(total_nmp.verification_passes));
+    println("NMP verify rejects  : " + std::to_string(total_nmp.verification_rejects));
     return 0;
 }
 

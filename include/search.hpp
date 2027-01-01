@@ -18,6 +18,21 @@
 
 namespace checkers {
 
+enum class NullMovePruningMode : std::uint8_t {
+    Off,
+    Standard,
+    Conservative,
+};
+
+struct NullMoveStats {
+    uint64_t attempts = 0;
+    uint64_t fail_highs = 0;
+    uint64_t shallow_cutoffs = 0;
+    uint64_t verification_attempts = 0;
+    uint64_t verification_passes = 0;
+    uint64_t verification_rejects = 0;
+};
+
 struct SearchLimits {
     int max_depth = 64;
     int movetime_ms = 0;
@@ -48,6 +63,7 @@ struct SearchResult {
     std::vector<Move> pv;
     std::vector<PVLine> multipv;
     tb::WDL root_tb = tb::WDL_UNKNOWN;
+    NullMoveStats nmp;
 };
 
 struct SolverResult {
@@ -71,7 +87,10 @@ public:
     void set_threads(int threads);
     void set_multipv(int n);
     void set_rule40(bool enabled);
+    // Compatibility setter: true selects Standard, false selects Off.
     void set_null_move_pruning(bool enabled);
+    void set_null_move_pruning_mode(NullMovePruningMode mode);
+    NullMovePruningMode null_move_pruning_mode() const;
     void set_move_overhead(int ms);
     void set_info_callback(InfoCallback cb);
     void clear_tt();
@@ -107,6 +126,12 @@ private:
         int id = 0;
         std::atomic<uint64_t> nodes{0};
         std::atomic<uint64_t> tbhits{0};
+        std::atomic<uint64_t> nmp_attempts{0};
+        std::atomic<uint64_t> nmp_fail_highs{0};
+        std::atomic<uint64_t> nmp_shallow_cutoffs{0};
+        std::atomic<uint64_t> nmp_verification_attempts{0};
+        std::atomic<uint64_t> nmp_verification_passes{0};
+        std::atomic<uint64_t> nmp_verification_rejects{0};
         int seldepth = 0;
 
         Move killers[MAX_PLY][2]{};
@@ -156,8 +181,8 @@ private:
     int num_threads_ = 1;
     int multipv_ = 1;
     bool rule40_ = true;
-    // Null-move pruning is opt-in: artificial pass moves can be unreliable in draughts.
-    bool use_null_move_pruning_ = false;
+    // Artificial pass moves can be unreliable in draughts; NMP remains opt-in.
+    NullMovePruningMode null_move_pruning_mode_ = NullMovePruningMode::Off;
     int move_overhead_ms_ = 25;
     InfoCallback info_cb_;
 
