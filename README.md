@@ -280,6 +280,8 @@ The legacy `scripts/match.py` and `scripts/pmatch.py` runners remain available f
 
 For search profiling, each completed UCI `go` emits an `info string searchstats` record. It reports TT probe/hit/cutoff rates, TT move ordering, move-index beta cutoffs, searched versus generated moves, LMR re-searches, and pruning counts. `scripts/strength_lab.py` captures these records and aggregates them per engine in a `search_telemetry` JSONL record and the summary JSON. Engines without this optional record remain supported.
 
+The experimental `LMRMode` UCI option defaults to `Standard`. `Aggressive` adds one ply of reduction only at non-PV nodes with depth at least 7, five or more prior searched moves, a non-improving position, and combined move history at or below -2048. It increments `lmr_aggressive_increments` and records whether an LMR re-search still exceeded alpha. This option is for controlled testing only; it is not the default profile.
+
 ---
 
 ## Web Playground, Analysis &amp; Exact Solver Studio (`v2.4.0`)

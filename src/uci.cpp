@@ -87,6 +87,7 @@ void UCIEngine::handle_command(const std::string& line) {
         println("option name MultiPV type spin default 1 min 1 max 64");
         println("option name UseNNUE type check default true");
         println("option name UseNullMovePruning type check default false");
+        println("option name LMRMode type combo default Standard var Standard var Aggressive");
         println("option name EvalFile type string default networks/aegis-ck-v5.nnue");
         println("option name OwnBook type check default true");
         println("option name BookBestMove type check default false");
@@ -240,6 +241,8 @@ void UCIEngine::handle_setoption(const std::string& args) {
         nnue::set_enabled(value == "true" || value == "1");
     } else if (name == "UseNullMovePruning") {
         searcher_.set_null_move_pruning(value == "true" || value == "1");
+    } else if (name == "LMRMode") {
+        searcher_.set_lmr_mode(value == "Aggressive" ? LMRMode::Aggressive : LMRMode::Standard);
     } else if (name == "EvalFile") {
         if (nnue::load_network(value, false)) {
             println("info string Loaded NNUE: " + value);
@@ -323,6 +326,9 @@ void UCIEngine::handle_go(const std::string& args) {
                    << " tt_move_cutoffs=" << stats.tt_move_cutoffs
                    << " lmr_attempts=" << stats.lmr_attempts
                    << " lmr_researches=" << stats.lmr_researches
+                   << " lmr_aggressive_increments=" << stats.lmr_aggressive_increments
+                   << " lmr_research_confirmed=" << stats.lmr_research_confirmed
+                   << " lmr_research_refuted=" << stats.lmr_research_refuted
                    << " lmr_deeper_researches=" << stats.lmr_deeper_researches
                    << " lmr_shallower_researches=" << stats.lmr_shallower_researches
                    << " lmp_prunes=" << stats.lmp_prunes

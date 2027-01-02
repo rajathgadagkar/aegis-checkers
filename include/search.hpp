@@ -18,6 +18,8 @@
 
 namespace checkers {
 
+enum class LMRMode : uint8_t { Standard, Aggressive };
+
 struct SearchLimits {
     int max_depth = 64;
     int movetime_ms = 0;
@@ -62,6 +64,9 @@ struct SearchStats {
     uint64_t tt_move_cutoffs = 0;
     uint64_t lmr_attempts = 0;
     uint64_t lmr_researches = 0;
+    uint64_t lmr_aggressive_increments = 0;
+    uint64_t lmr_research_confirmed = 0;
+    uint64_t lmr_research_refuted = 0;
     uint64_t lmr_deeper_researches = 0;
     uint64_t lmr_shallower_researches = 0;
     uint64_t lmp_prunes = 0;
@@ -110,6 +115,7 @@ public:
     void set_multipv(int n);
     void set_rule40(bool enabled);
     void set_null_move_pruning(bool enabled);
+    void set_lmr_mode(LMRMode mode);
     void set_move_overhead(int ms);
     void set_info_callback(InfoCallback cb);
     void clear_tt();
@@ -197,6 +203,7 @@ private:
     bool rule40_ = true;
     // Null-move pruning is opt-in: artificial pass moves can be unreliable in draughts.
     bool use_null_move_pruning_ = false;
+    LMRMode lmr_mode_ = LMRMode::Standard;
     int move_overhead_ms_ = 25;
     InfoCallback info_cb_;
 

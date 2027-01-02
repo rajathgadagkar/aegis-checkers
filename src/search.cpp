@@ -72,6 +72,9 @@ inline void add_search_stats(SearchStats& dst, const SearchStats& src) {
     dst.tt_move_cutoffs += src.tt_move_cutoffs;
     dst.lmr_attempts += src.lmr_attempts;
     dst.lmr_researches += src.lmr_researches;
+    dst.lmr_aggressive_increments += src.lmr_aggressive_increments;
+    dst.lmr_research_confirmed += src.lmr_research_confirmed;
+    dst.lmr_research_refuted += src.lmr_research_refuted;
     dst.lmr_deeper_researches += src.lmr_deeper_researches;
     dst.lmr_shallower_researches += src.lmr_shallower_researches;
     dst.lmp_prunes += src.lmp_prunes;
@@ -163,6 +166,9 @@ void Searcher::set_multipv(int n) { multipv_ = std::clamp(n, 1, 64); }
 void Searcher::set_rule40(bool enabled) { rule40_ = enabled; }
 void Searcher::set_null_move_pruning(bool enabled) {
     use_null_move_pruning_ = enabled;
+}
+void Searcher::set_lmr_mode(LMRMode mode) {
+    lmr_mode_ = mode;
 }
 void Searcher::set_move_overhead(int ms) { move_overhead_ms_ = std::clamp(ms, 0, 5000); }
 void Searcher::set_info_callback(InfoCallback cb) { info_cb_ = std::move(cb); }
@@ -727,6 +733,7 @@ int Searcher::negamax(Worker& w, Board& b, int depth, int alpha, int beta, int p
         } else {
             // Late Move Reductions (LMR)
             int R = 0;
+            int lmr_hist_score = 0;
             if (depth >= 2 && moves_searched >= 2 && is_quiet) {
                 int r1024 = LMR_TABLE[std::min(depth, 63)][std::min(moves_searched, 63)];
                 if (!tt_pv) r1024 += 512;
@@ -734,11 +741,24 @@ int Searcher::negamax(Worker& w, Board& b, int depth, int alpha, int beta, int p
                 if (opp_worsening) r1024 -= 256;
                 if (cut_node) r1024 += 512;
                 if (tt_tactical) r1024 += 512;
-                int hist_score = w.history[us][m.from][m.to] + w.pt_history[us][pt][m.to] +
+                lmr_hist_score = w.history[us][m.from][m.to] + w.pt_history[us][pt][m.to] +
                                  (!prev_mv.is_null() ? w.cont_hist[~us][prev_pt][prev_mv.to][pt][m.to] : 0);
-                r1024 -= (hist_score * 1024) / 14336;
+                r1024 -= (lmr_hist_score * 1024) / 14336;
                 R = std::max(0, r1024 / 1024);
                 R = std::min(R, new_depth - 1);
+            }
+
+            // Experimental profile: add one ply only for very late quiet moves
+            // at deep non-PV nodes when the position is not improving and the
+            // combined move-history score is strongly negative.
+            if (lmr_mode_ == LMRMode::Aggressive && R > 0 && !is_pv &&
+                depth >= 7 && moves_searched >= 5 && !improving &&
+                lmr_hist_score <= -2048) {
+                const int stronger_reduction = std::min(R + 1, new_depth - 1);
+                if (stronger_reduction > R) {
+                    R = stronger_reduction;
+                    ++w.search_stats.lmr_aggressive_increments;
+                }
             }
 
             // LMR-Depth History & Futility Leaf Pruning
@@ -773,6 +793,10 @@ int Searcher::negamax(Worker& w, Board& b, int depth, int alpha, int beta, int p
                 int re_depth = std::max(0, new_depth + (do_deeper ? 1 : 0) - (do_shallower ? 1 : 0));
                 score = -negamax(w, b, re_depth, -alpha - 1, -alpha, ply + 1, !cut_node, true,
                                   nullptr, Move::null_move(), stack_depth + 1);
+                if (!should_stop()) {
+                    if (score > alpha) ++w.search_stats.lmr_research_confirmed;
+                    else ++w.search_stats.lmr_research_refuted;
+                }
             }
             // Full PV re-search if null-window beat alpha
             if (is_pv && score > alpha && score < beta) {

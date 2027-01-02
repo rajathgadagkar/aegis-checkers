@@ -48,7 +48,7 @@ class FakeEngine:
         return self.move
 
 
-SEARCH_TEST_KEYS = ["negamax_nodes","qsearch_nodes","tt_probes","tt_hits","tt_cutoffs","q_tt_probes","q_tt_hits","q_tt_cutoffs","move_nodes","generated_moves","searched_moves","beta_cutoffs","first_move_cutoffs","cutoff_index_sum","cutoffs_2_3","cutoffs_4_7","cutoffs_8_plus","quiet_beta_cutoffs","tactical_beta_cutoffs","tt_move_first","tt_move_searched","tt_move_cutoffs","lmr_attempts","lmr_researches","lmr_deeper_researches","lmr_shallower_researches","lmp_prunes","futility_prunes","lmr_history_prunes","lmr_futility_prunes","qsearch_move_nodes","qsearch_generated_moves","qsearch_searched_moves","qsearch_beta_cutoffs"]
+SEARCH_TEST_KEYS = ["negamax_nodes","qsearch_nodes","tt_probes","tt_hits","tt_cutoffs","q_tt_probes","q_tt_hits","q_tt_cutoffs","move_nodes","generated_moves","searched_moves","beta_cutoffs","first_move_cutoffs","cutoff_index_sum","cutoffs_2_3","cutoffs_4_7","cutoffs_8_plus","quiet_beta_cutoffs","tactical_beta_cutoffs","tt_move_first","tt_move_searched","tt_move_cutoffs","lmr_attempts","lmr_researches","lmr_aggressive_increments","lmr_research_confirmed","lmr_research_refuted","lmr_deeper_researches","lmr_shallower_researches","lmp_prunes","futility_prunes","lmr_history_prunes","lmr_futility_prunes","qsearch_move_nodes","qsearch_generated_moves","qsearch_searched_moves","qsearch_beta_cutoffs"]
 
 
 class StrengthLabTests(unittest.TestCase):
@@ -392,7 +392,7 @@ class StrengthLabTests(unittest.TestCase):
                     elif command.startswith("go "):
                         print(
                             "info string searchstats "
-                            + " ".join(f"{key}={index + 1}" for index, key in enumerate(["negamax_nodes","qsearch_nodes","tt_probes","tt_hits","tt_cutoffs","q_tt_probes","q_tt_hits","q_tt_cutoffs","move_nodes","generated_moves","searched_moves","beta_cutoffs","first_move_cutoffs","cutoff_index_sum","cutoffs_2_3","cutoffs_4_7","cutoffs_8_plus","quiet_beta_cutoffs","tactical_beta_cutoffs","tt_move_first","tt_move_searched","tt_move_cutoffs","lmr_attempts","lmr_researches","lmr_deeper_researches","lmr_shallower_researches","lmp_prunes","futility_prunes","lmr_history_prunes","lmr_futility_prunes","qsearch_move_nodes","qsearch_generated_moves","qsearch_searched_moves","qsearch_beta_cutoffs"])),
+                            + " ".join(f"{key}={index + 1}" for index, key in enumerate(["negamax_nodes","qsearch_nodes","tt_probes","tt_hits","tt_cutoffs","q_tt_probes","q_tt_hits","q_tt_cutoffs","move_nodes","generated_moves","searched_moves","beta_cutoffs","first_move_cutoffs","cutoff_index_sum","cutoffs_2_3","cutoffs_4_7","cutoffs_8_plus","quiet_beta_cutoffs","tactical_beta_cutoffs","tt_move_first","tt_move_searched","tt_move_cutoffs","lmr_attempts","lmr_researches","lmr_aggressive_increments","lmr_research_confirmed","lmr_research_refuted","lmr_deeper_researches","lmr_shallower_researches","lmp_prunes","futility_prunes","lmr_history_prunes","lmr_futility_prunes","qsearch_move_nodes","qsearch_generated_moves","qsearch_searched_moves","qsearch_beta_cutoffs"])),
                             flush=True,
                         )
                         print("bestmove 11-15", flush=True)
