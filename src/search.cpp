@@ -47,6 +47,46 @@ inline void update_corr(int16_t& entry, int diff, int weight) {
     entry = static_cast<int16_t>(entry + delta - (static_cast<int>(entry) * std::abs(delta)) / MAX_C);
 }
 
+inline void add_search_stats(SearchStats& dst, const SearchStats& src) {
+    dst.negamax_nodes += src.negamax_nodes;
+    dst.qsearch_nodes += src.qsearch_nodes;
+    dst.tt_probes += src.tt_probes;
+    dst.tt_hits += src.tt_hits;
+    dst.tt_cutoffs += src.tt_cutoffs;
+    dst.q_tt_probes += src.q_tt_probes;
+    dst.q_tt_hits += src.q_tt_hits;
+    dst.q_tt_cutoffs += src.q_tt_cutoffs;
+    dst.move_nodes += src.move_nodes;
+    dst.generated_moves += src.generated_moves;
+    dst.searched_moves += src.searched_moves;
+    dst.beta_cutoffs += src.beta_cutoffs;
+    dst.first_move_cutoffs += src.first_move_cutoffs;
+    dst.cutoff_index_sum += src.cutoff_index_sum;
+    dst.cutoffs_2_3 += src.cutoffs_2_3;
+    dst.cutoffs_4_7 += src.cutoffs_4_7;
+    dst.cutoffs_8_plus += src.cutoffs_8_plus;
+    dst.quiet_beta_cutoffs += src.quiet_beta_cutoffs;
+    dst.tactical_beta_cutoffs += src.tactical_beta_cutoffs;
+    dst.tt_move_first += src.tt_move_first;
+    dst.tt_move_searched += src.tt_move_searched;
+    dst.tt_move_cutoffs += src.tt_move_cutoffs;
+    dst.lmr_attempts += src.lmr_attempts;
+    dst.lmr_researches += src.lmr_researches;
+    dst.lmr_aggressive_increments += src.lmr_aggressive_increments;
+    dst.lmr_research_confirmed += src.lmr_research_confirmed;
+    dst.lmr_research_refuted += src.lmr_research_refuted;
+    dst.lmr_deeper_researches += src.lmr_deeper_researches;
+    dst.lmr_shallower_researches += src.lmr_shallower_researches;
+    dst.lmp_prunes += src.lmp_prunes;
+    dst.futility_prunes += src.futility_prunes;
+    dst.lmr_history_prunes += src.lmr_history_prunes;
+    dst.lmr_futility_prunes += src.lmr_futility_prunes;
+    dst.qsearch_move_nodes += src.qsearch_move_nodes;
+    dst.qsearch_generated_moves += src.qsearch_generated_moves;
+    dst.qsearch_searched_moves += src.qsearch_searched_moves;
+    dst.qsearch_beta_cutoffs += src.qsearch_beta_cutoffs;
+}
+
 std::string format_score(int score) {
     if (score > SCORE_WIN_IN_MAX) {
         int plies = SCORE_WIN - score;
@@ -127,6 +167,9 @@ void Searcher::set_rule40(bool enabled) { rule40_ = enabled; }
 void Searcher::set_null_move_pruning(bool enabled) {
     use_null_move_pruning_ = enabled;
 }
+void Searcher::set_lmr_mode(LMRMode mode) {
+    lmr_mode_ = mode;
+}
 void Searcher::set_move_overhead(int ms) { move_overhead_ms_ = std::clamp(ms, 0, 5000); }
 void Searcher::set_info_callback(InfoCallback cb) { info_cb_ = std::move(cb); }
 void Searcher::clear_tt() { tt_.clear(); }
@@ -143,6 +186,7 @@ void Searcher::reset_for_new_game() {
         Worker& w = *worker_ptr;
         w.nodes.store(0, std::memory_order_relaxed);
         w.tbhits.store(0, std::memory_order_relaxed);
+        w.search_stats = SearchStats{};
         w.seldepth = 0;
         std::memset(w.killers, 0, sizeof(w.killers));
         std::memset(w.countermoves, 0, sizeof(w.countermoves));
@@ -233,6 +277,7 @@ inline int Searcher::eval_pos(Worker& w, const Board& b, int ply) {
 }
 
 int Searcher::qsearch(Worker& w, Board& b, int alpha, int beta, int ply) {
+    ++w.search_stats.qsearch_nodes;
     w.nodes.store(w.nodes.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
     if (ply > w.seldepth) w.seldepth = ply;
     check_time(w);
@@ -252,10 +297,13 @@ int Searcher::qsearch(Worker& w, Board& b, int alpha, int beta, int ply) {
     const uint64_t key = b.hash();
     const bool is_pv = (beta - alpha > 1);
     TTProbeResult tte = tt_.probe(key, ply);
+    ++w.search_stats.q_tt_probes;
+    if (tte.hit) ++w.search_stats.q_tt_hits;
     if (!is_pv && tte.hit) {
         if (tte.bound == BOUND_EXACT ||
             (tte.bound == BOUND_LOWER && tte.score >= beta) ||
             (tte.bound == BOUND_UPPER && tte.score <= alpha)) {
+            ++w.search_stats.q_tt_cutoffs;
             return tte.score;
         }
     }
@@ -285,6 +333,8 @@ int Searcher::qsearch(Worker& w, Board& b, int alpha, int beta, int ply) {
     MoveList& caps = w.qsearch_moves[ply];
     caps.clear();
     generate_captures(b, caps);
+    ++w.search_stats.qsearch_move_nodes;
+    w.search_stats.qsearch_generated_moves += static_cast<uint64_t>(caps.count);
     if (caps.empty()) {
         return eval_pos(w, b, ply);
     }
@@ -316,6 +366,7 @@ int Searcher::qsearch(Worker& w, Board& b, int alpha, int beta, int ply) {
         b.unmake_move();
 
         if (should_stop()) return 0;
+        ++w.search_stats.qsearch_searched_moves;
 
         if (score > best_score) {
             best_score = score;
@@ -323,6 +374,7 @@ int Searcher::qsearch(Worker& w, Board& b, int alpha, int beta, int ply) {
             if (score > alpha) {
                 alpha = score;
                 if (alpha >= beta) {
+                    ++w.search_stats.qsearch_beta_cutoffs;
                     break;
                 }
             }
@@ -393,17 +445,23 @@ int Searcher::negamax(Worker& w, Board& b, int depth, int alpha, int beta, int p
         return qsearch(w, b, alpha, beta, ply);
     }
 
+    ++w.search_stats.negamax_nodes;
     w.nodes.store(w.nodes.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
 
     // Transposition Table Probe (skip cutoff during singular verification)
     const uint64_t key = b.hash();
     TTProbeResult tte = has_excluded ? TTProbeResult{} : tt_.probe(key, ply);
+    if (!has_excluded) {
+        ++w.search_stats.tt_probes;
+        if (tte.hit) ++w.search_stats.tt_hits;
+    }
     bool tt_pv = is_pv || (tte.hit && tte.tt_pv);
 
     if (!is_root && !is_pv && !has_excluded && tte.hit && tte.depth >= depth) {
         if (tte.bound == BOUND_EXACT ||
             (tte.bound == BOUND_LOWER && tte.score >= beta) ||
             (tte.bound == BOUND_UPPER && tte.score <= alpha)) {
+            ++w.search_stats.tt_cutoffs;
             return tte.score;
         }
     }
@@ -523,6 +581,8 @@ int Searcher::negamax(Worker& w, Board& b, int depth, int alpha, int beta, int p
         generate_quiets(b, moves);
     }
 
+    ++w.search_stats.move_nodes;
+    w.search_stats.generated_moves += static_cast<uint64_t>(moves.count);
     if (moves.empty()) {
         return -SCORE_WIN + ply;
     }
@@ -584,6 +644,9 @@ int Searcher::negamax(Worker& w, Board& b, int depth, int alpha, int beta, int p
         }
 
         const Move& m = moves[i];
+        if (i == 0 && tte.hit && tte.move_packed != 0 && m.packed() == tte.move_packed) {
+            ++w.search_stats.tt_move_first;
+        }
 
         if (has_excluded && m == excluded_move) continue;
 
@@ -601,9 +664,11 @@ int Searcher::negamax(Worker& w, Board& b, int depth, int alpha, int beta, int p
         // Late Move Pruning (LMP) & Futility Pruning for quiet moves
         if (!is_root && !is_pv && is_quiet && best_score > -SCORE_TB_WIN_IN_MAX) {
             if (depth <= 6 && moves_searched >= (3 + depth * depth / (improving ? 1 : 2))) {
+                ++w.search_stats.lmp_prunes;
                 continue;
             }
             if (depth <= 4 && eval + 75 * depth + 60 <= alpha) {
+                ++w.search_stats.futility_prunes;
                 continue;
             }
         }
@@ -647,6 +712,10 @@ int Searcher::negamax(Worker& w, Board& b, int depth, int alpha, int beta, int p
             caps_tried[caps_count++] = m;
         }
 
+        if (tte.hit && tte.move_packed != 0 && m.packed() == tte.move_packed) {
+            ++w.search_stats.tt_move_searched;
+        }
+
         const uint64_t nodes_before = is_root ? w.nodes.load(std::memory_order_relaxed) : 0;
 
         w.move_stack[ply] = m;
@@ -664,6 +733,7 @@ int Searcher::negamax(Worker& w, Board& b, int depth, int alpha, int beta, int p
         } else {
             // Late Move Reductions (LMR)
             int R = 0;
+            int lmr_hist_score = 0;
             if (depth >= 2 && moves_searched >= 2 && is_quiet) {
                 int r1024 = LMR_TABLE[std::min(depth, 63)][std::min(moves_searched, 63)];
                 if (!tt_pv) r1024 += 512;
@@ -671,11 +741,24 @@ int Searcher::negamax(Worker& w, Board& b, int depth, int alpha, int beta, int p
                 if (opp_worsening) r1024 -= 256;
                 if (cut_node) r1024 += 512;
                 if (tt_tactical) r1024 += 512;
-                int hist_score = w.history[us][m.from][m.to] + w.pt_history[us][pt][m.to] +
+                lmr_hist_score = w.history[us][m.from][m.to] + w.pt_history[us][pt][m.to] +
                                  (!prev_mv.is_null() ? w.cont_hist[~us][prev_pt][prev_mv.to][pt][m.to] : 0);
-                r1024 -= (hist_score * 1024) / 14336;
+                r1024 -= (lmr_hist_score * 1024) / 14336;
                 R = std::max(0, r1024 / 1024);
                 R = std::min(R, new_depth - 1);
+            }
+
+            // Experimental profile: add one ply only for very late quiet moves
+            // at deep non-PV nodes when the position is not improving and the
+            // combined move-history score is strongly negative.
+            if (lmr_mode_ == LMRMode::Aggressive && R > 0 && !is_pv &&
+                depth >= 7 && moves_searched >= 5 && !improving &&
+                lmr_hist_score <= -2048) {
+                const int stronger_reduction = std::min(R + 1, new_depth - 1);
+                if (stronger_reduction > R) {
+                    R = stronger_reduction;
+                    ++w.search_stats.lmr_aggressive_increments;
+                }
             }
 
             // LMR-Depth History & Futility Leaf Pruning
@@ -683,14 +766,18 @@ int Searcher::negamax(Worker& w, Board& b, int depth, int alpha, int beta, int p
             if (!is_root && !is_pv && is_quiet && best_score > -SCORE_TB_WIN_IN_MAX) {
                 if (lmr_d <= 2 && moves_searched >= 4 &&
                     w.history[us][m.from][m.to] < -2000 * lmr_d) {
+                    ++w.search_stats.lmr_history_prunes;
                     b.unmake_move();
                     continue;
                 }
                 if (lmr_d <= 5 && moves_searched >= 3 && eval + 90 * lmr_d + 85 <= alpha) {
+                    ++w.search_stats.lmr_futility_prunes;
                     b.unmake_move();
                     continue;
                 }
             }
+
+            if (R > 0) ++w.search_stats.lmr_attempts;
 
             // Null-window scout search
             score = -negamax(w, b, lmr_d, -alpha - 1, -alpha, ply + 1, true, true,
@@ -698,11 +785,18 @@ int Searcher::negamax(Worker& w, Board& b, int depth, int alpha, int beta, int p
 
             // Re-search at deeper/full/shallower depth if reduced search beat alpha
             if (R > 0 && score > alpha) {
+                ++w.search_stats.lmr_researches;
                 const bool do_deeper    = score > best_score + 45 + 2 * new_depth;
                 const bool do_shallower = score < best_score + new_depth;
+                if (do_deeper) ++w.search_stats.lmr_deeper_researches;
+                if (do_shallower) ++w.search_stats.lmr_shallower_researches;
                 int re_depth = std::max(0, new_depth + (do_deeper ? 1 : 0) - (do_shallower ? 1 : 0));
                 score = -negamax(w, b, re_depth, -alpha - 1, -alpha, ply + 1, !cut_node, true,
                                   nullptr, Move::null_move(), stack_depth + 1);
+                if (!should_stop()) {
+                    if (score > alpha) ++w.search_stats.lmr_research_confirmed;
+                    else ++w.search_stats.lmr_research_refuted;
+                }
             }
             // Full PV re-search if null-window beat alpha
             if (is_pv && score > alpha && score < beta) {
@@ -718,6 +812,7 @@ int Searcher::negamax(Worker& w, Board& b, int depth, int alpha, int beta, int p
             w.root_nodes[m.from][m.to] += w.nodes.load(std::memory_order_relaxed) - nodes_before;
         }
 
+        ++w.search_stats.searched_moves;
         ++moves_searched;
 
         if (score > best_score) {
@@ -737,6 +832,17 @@ int Searcher::negamax(Worker& w, Board& b, int depth, int alpha, int beta, int p
                 }
 
                 if (alpha >= beta) {
+                    ++w.search_stats.beta_cutoffs;
+                    w.search_stats.cutoff_index_sum += static_cast<uint64_t>(moves_searched);
+                    if (moves_searched == 1) ++w.search_stats.first_move_cutoffs;
+                    else if (moves_searched <= 3) ++w.search_stats.cutoffs_2_3;
+                    else if (moves_searched <= 7) ++w.search_stats.cutoffs_4_7;
+                    else ++w.search_stats.cutoffs_8_plus;
+                    if (is_quiet) ++w.search_stats.quiet_beta_cutoffs;
+                    else ++w.search_stats.tactical_beta_cutoffs;
+                    if (tte.hit && tte.move_packed != 0 && m.packed() == tte.move_packed) {
+                        ++w.search_stats.tt_move_cutoffs;
+                    }
                     int bonus = std::min(2000, depth * depth * 12 + depth * 20);
                     if (is_quiet) {
                         if (w.killers[ply][0] != m) {
@@ -832,6 +938,7 @@ void Searcher::worker_loop(int worker_idx) {
         Worker& w = *workers_[worker_idx];
         w.nodes.store(0, std::memory_order_relaxed);
         w.tbhits.store(0, std::memory_order_relaxed);
+        w.search_stats = SearchStats{};
         w.seldepth = 0;
         w.best_move = Move::null_move();
         w.best_score = 0;
@@ -955,6 +1062,7 @@ SearchResult Searcher::search(Board& root, const SearchLimits& limits) {
     Worker& main_w = *workers_[0];
     main_w.nodes.store(0, std::memory_order_relaxed);
     main_w.tbhits.store(0, std::memory_order_relaxed);
+    main_w.search_stats = SearchStats{};
     main_w.seldepth = 0;
     main_w.best_move = root_moves[0];
     main_w.best_score = 0;
@@ -970,6 +1078,7 @@ SearchResult Searcher::search(Board& root, const SearchLimits& limits) {
     for (std::size_t i = 1; i < workers_.size(); ++i) {
         workers_[i]->nodes.store(0, std::memory_order_relaxed);
         workers_[i]->tbhits.store(0, std::memory_order_relaxed);
+        workers_[i]->search_stats = SearchStats{};
     }
 
     const int max_d = std::clamp(limits.max_depth, 1, MAX_PLY - 2);
@@ -1116,6 +1225,7 @@ SearchResult Searcher::search(Board& root, const SearchLimits& limits) {
     for (const auto& wp : workers_) {
         total_nodes += wp->nodes.load(std::memory_order_relaxed);
         total_tbhits += wp->tbhits.load(std::memory_order_relaxed);
+        add_search_stats(res.search_stats, wp->search_stats);
         if (use_helpers && !wp->best_move.is_null() &&
             (wp->completed_depth > best_w->completed_depth ||
              (wp->completed_depth == best_w->completed_depth && wp->best_score > best_w->best_score))) {

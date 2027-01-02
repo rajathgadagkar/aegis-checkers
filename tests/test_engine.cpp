@@ -24,6 +24,13 @@ struct SearcherTestAccess {
     static bool null_move_pruning_enabled(const Searcher& search) {
         return search.use_null_move_pruning_;
     }
+    static bool lmr_mode_transitions(Searcher& search) {
+        if (search.lmr_mode_ != LMRMode::Standard) return false;
+        search.set_lmr_mode(LMRMode::Aggressive);
+        if (search.lmr_mode_ != LMRMode::Aggressive) return false;
+        search.set_lmr_mode(LMRMode::Standard);
+        return search.lmr_mode_ == LMRMode::Standard;
+    }
     static int qsearch(Searcher& search, Board& board, int ply = 0) {
         auto worker = std::make_unique<Searcher::Worker>();
         worker->acc_stack.reset_root(board);
@@ -153,6 +160,8 @@ int main() {
         nmp_searcher.set_null_move_pruning(false);
         CHECK(!SearcherTestAccess::null_move_pruning_enabled(nmp_searcher),
               "null-move pruning can be disabled explicitly");
+        CHECK(SearcherTestAccess::lmr_mode_transitions(nmp_searcher),
+              "LMR mode defaults to standard and switches to aggressive");
     }
 
     // 1. Perft exactness (OEIS A005163 / English Draughts)
@@ -391,6 +400,25 @@ int main() {
         CHECK(!r.best_move.is_null(), "Lazy SMP 2-thread search returns valid move");
         CHECK(r.depth == 8, "search reached depth 8");
         CHECK(r.nodes > 100, "search visited nodes");
+        CHECK(r.search_stats.negamax_nodes > 0,
+              "search telemetry counts negamax nodes");
+        CHECK(r.search_stats.qsearch_nodes > 0,
+              "search telemetry counts qsearch nodes");
+        CHECK(r.search_stats.generated_moves >= r.search_stats.searched_moves,
+              "generated move count covers searched move count");
+        CHECK(r.search_stats.tt_hits <= r.search_stats.tt_probes,
+              "TT hit count does not exceed probes");
+        CHECK(r.search_stats.tt_cutoffs <= r.search_stats.tt_hits,
+              "TT cutoff count does not exceed hits");
+        CHECK(r.search_stats.first_move_cutoffs <= r.search_stats.beta_cutoffs,
+              "first-move cutoffs are a subset of beta cutoffs");
+        CHECK(r.search_stats.lmr_researches <= r.search_stats.lmr_attempts,
+              "LMR re-searches are a subset of LMR attempts");
+        CHECK(r.search_stats.lmr_aggressive_increments == 0,
+              "standard LMR mode does not apply experimental increments");
+        CHECK(r.search_stats.lmr_research_confirmed +
+                  r.search_stats.lmr_research_refuted <= r.search_stats.lmr_researches,
+              "completed LMR re-search outcomes do not exceed re-searches");
 
         // Node limits cover aggregate Lazy SMP work, not just the primary
         // search worker. The tolerance accounts for periodic stop polling.

@@ -18,6 +18,8 @@
 
 namespace checkers {
 
+enum class LMRMode : uint8_t { Standard, Aggressive };
+
 struct SearchLimits {
     int max_depth = 64;
     int movetime_ms = 0;
@@ -37,6 +39,46 @@ struct PVLine {
     std::vector<Move> moves;
 };
 
+struct SearchStats {
+    uint64_t negamax_nodes = 0;
+    uint64_t qsearch_nodes = 0;
+    uint64_t tt_probes = 0;
+    uint64_t tt_hits = 0;
+    uint64_t tt_cutoffs = 0;
+    uint64_t q_tt_probes = 0;
+    uint64_t q_tt_hits = 0;
+    uint64_t q_tt_cutoffs = 0;
+    uint64_t move_nodes = 0;
+    uint64_t generated_moves = 0;
+    uint64_t searched_moves = 0;
+    uint64_t beta_cutoffs = 0;
+    uint64_t first_move_cutoffs = 0;
+    uint64_t cutoff_index_sum = 0;
+    uint64_t cutoffs_2_3 = 0;
+    uint64_t cutoffs_4_7 = 0;
+    uint64_t cutoffs_8_plus = 0;
+    uint64_t quiet_beta_cutoffs = 0;
+    uint64_t tactical_beta_cutoffs = 0;
+    uint64_t tt_move_first = 0;
+    uint64_t tt_move_searched = 0;
+    uint64_t tt_move_cutoffs = 0;
+    uint64_t lmr_attempts = 0;
+    uint64_t lmr_researches = 0;
+    uint64_t lmr_aggressive_increments = 0;
+    uint64_t lmr_research_confirmed = 0;
+    uint64_t lmr_research_refuted = 0;
+    uint64_t lmr_deeper_researches = 0;
+    uint64_t lmr_shallower_researches = 0;
+    uint64_t lmp_prunes = 0;
+    uint64_t futility_prunes = 0;
+    uint64_t lmr_history_prunes = 0;
+    uint64_t lmr_futility_prunes = 0;
+    uint64_t qsearch_move_nodes = 0;
+    uint64_t qsearch_generated_moves = 0;
+    uint64_t qsearch_searched_moves = 0;
+    uint64_t qsearch_beta_cutoffs = 0;
+};
+
 struct SearchResult {
     Move best_move = Move::null_move();
     int score = 0;
@@ -48,6 +90,7 @@ struct SearchResult {
     std::vector<Move> pv;
     std::vector<PVLine> multipv;
     tb::WDL root_tb = tb::WDL_UNKNOWN;
+    SearchStats search_stats;
 };
 
 struct SolverResult {
@@ -72,6 +115,7 @@ public:
     void set_multipv(int n);
     void set_rule40(bool enabled);
     void set_null_move_pruning(bool enabled);
+    void set_lmr_mode(LMRMode mode);
     void set_move_overhead(int ms);
     void set_info_callback(InfoCallback cb);
     void clear_tt();
@@ -107,6 +151,7 @@ private:
         int id = 0;
         std::atomic<uint64_t> nodes{0};
         std::atomic<uint64_t> tbhits{0};
+        SearchStats search_stats;
         int seldepth = 0;
 
         Move killers[MAX_PLY][2]{};
@@ -158,6 +203,7 @@ private:
     bool rule40_ = true;
     // Null-move pruning is opt-in: artificial pass moves can be unreliable in draughts.
     bool use_null_move_pruning_ = false;
+    LMRMode lmr_mode_ = LMRMode::Standard;
     int move_overhead_ms_ = 25;
     InfoCallback info_cb_;
 

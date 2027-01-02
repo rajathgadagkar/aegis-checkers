@@ -71,6 +71,48 @@ class EngineProtocolError(StrengthLabError):
     pass
 
 
+SEARCH_STATS_KEYS = (
+    "negamax_nodes",
+    "qsearch_nodes",
+    "tt_probes",
+    "tt_hits",
+    "tt_cutoffs",
+    "q_tt_probes",
+    "q_tt_hits",
+    "q_tt_cutoffs",
+    "move_nodes",
+    "generated_moves",
+    "searched_moves",
+    "beta_cutoffs",
+    "first_move_cutoffs",
+    "cutoff_index_sum",
+    "cutoffs_2_3",
+    "cutoffs_4_7",
+    "cutoffs_8_plus",
+    "quiet_beta_cutoffs",
+    "tactical_beta_cutoffs",
+    "tt_move_first",
+    "tt_move_searched",
+    "tt_move_cutoffs",
+    "lmr_attempts",
+    "lmr_researches",
+    "lmr_aggressive_increments",
+    "lmr_research_confirmed",
+    "lmr_research_refuted",
+    "lmr_deeper_researches",
+    "lmr_shallower_researches",
+    "lmp_prunes",
+    "futility_prunes",
+    "lmr_history_prunes",
+    "lmr_futility_prunes",
+    "qsearch_move_nodes",
+    "qsearch_generated_moves",
+    "qsearch_searched_moves",
+    "qsearch_beta_cutoffs",
+)
+
+
+
 def _git_output(repository_root: Path, *arguments: str) -> Optional[str]:
     """Run a bounded, read-only Git query; return None outside a usable checkout."""
     try:
@@ -373,6 +415,30 @@ def summarize(results: Sequence[GameResult]) -> Summary:
     )
 
 
+def parse_search_stats_line(line: str) -> Optional[dict[str, int]]:
+    """Parse one machine-readable search telemetry line emitted after a UCI search."""
+    prefix = "info string searchstats "
+    if not line.startswith(prefix):
+        return None
+    parsed: dict[str, int] = {}
+    for token in line[len(prefix):].split():
+        if "=" not in token:
+            continue
+        key, value = token.split("=", 1)
+        if key in SEARCH_STATS_KEYS:
+            try:
+                parsed[key] = int(value)
+            except ValueError as exc:
+                raise EngineProtocolError(
+                    f"Malformed search counter in line: {line!r}"
+                ) from exc
+    if any(key not in parsed for key in SEARCH_STATS_KEYS):
+        raise EngineProtocolError(f"Incomplete search telemetry line: {line!r}")
+    if any(parsed[key] < 0 for key in SEARCH_STATS_KEYS):
+        raise EngineProtocolError(f"Negative search counter in line: {line!r}")
+    return parsed
+
+
 class EngineProcess:
     """Line-oriented UCI wrapper with bounded waits and EOF detection."""
 
@@ -389,6 +455,10 @@ class EngineProcess:
         self.engine_name: Optional[str] = None
         self.engine_author: Optional[str] = None
         self.startup_info: list[str] = []
+        self.search_telemetry: dict[str, int] = {
+            "searches": 0,
+            **{key: 0 for key in SEARCH_STATS_KEYS},
+        }
         self._closed = False
         self._lines: queue.Queue[Optional[str]] = queue.Queue()
         self._write_lock = threading.Lock()
@@ -521,7 +591,16 @@ class EngineProcess:
             command += " moves " + " ".join(moves)
         self.send(command)
         self.send(f"go nodes {nodes}" if nodes is not None else f"go movetime {movetime_ms}")
-        line = self._read_until(lambda item: item.startswith("bestmove "), self.timeout, "bestmove")
+
+        def capture_search_stats(item: str) -> bool:
+            parsed = parse_search_stats_line(item)
+            if parsed is not None:
+                self.search_telemetry["searches"] += 1
+                for key in SEARCH_STATS_KEYS:
+                    self.search_telemetry[key] += parsed[key]
+            return item.startswith("bestmove ")
+
+        line = self._read_until(capture_search_stats, self.timeout, "bestmove")
         tokens = line.split()
         if len(tokens) < 2:
             raise EngineProtocolError(f"{self.label} malformed bestmove line: {line!r}")
@@ -951,7 +1030,20 @@ def run(args: argparse.Namespace) -> Optional[Summary]:
                     )
 
             summary = summarize(results)
-            payload = {"type": "summary", **summary.to_dict(), "run_metadata": metadata}
+            search_telemetry = {
+                "engine_a": dict(engine_a.search_telemetry),
+                "engine_b": dict(engine_b.search_telemetry),
+            }
+            stream.write(json.dumps(
+                {"type": "search_telemetry", **search_telemetry}, sort_keys=True
+            ) + "\n")
+            stream.flush()
+            payload = {
+                "type": "summary",
+                **summary.to_dict(),
+                "search_telemetry": search_telemetry,
+                "run_metadata": metadata,
+            }
             stream.write(json.dumps(payload, sort_keys=True) + "\n")
             stream.flush()
             summary_path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
