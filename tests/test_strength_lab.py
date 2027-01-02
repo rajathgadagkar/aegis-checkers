@@ -65,6 +65,24 @@ class StrengthLabTests(unittest.TestCase):
         with self.assertRaises(lab.EngineProtocolError):
             bad = line.replace("negamax_nodes=0", "negamax_nodes=-1")
             lab.parse_search_stats_line(bad)
+    def test_search_info_parser_captures_score_depth_and_pv(self):
+        parsed = lab.parse_search_info_line(
+            "info depth 8 seldepth 11 score cp -37 nodes 1234 nps 5678 time 9 pv 11-15 22-18"
+        )
+        self.assertEqual(parsed, {
+            "depth": 8, "seldepth": 11, "score_type": "cp", "score_value": -37,
+            "nodes": 1234, "nps": 5678, "time_ms": 9, "pv": ["11-15", "22-18"],
+            "multipv": 1,
+        })
+        mate = lab.parse_search_info_line(
+            "info depth 12 score mate -3 nodes 99 pv 11x18x25"
+        )
+        self.assertEqual(mate["score_type"], "mate")
+        self.assertEqual(mate["score_value"], -3)
+        self.assertIsNone(lab.parse_search_info_line("info string searchstats"))
+        with self.assertRaises(lab.EngineProtocolError):
+            lab.parse_search_info_line("info depth 8 score cp nope pv 11-15")
+
     def test_opening_schedule_is_reproducible(self):
         first = lab.scheduled_openings(20, 1234)
         second = lab.scheduled_openings(20, 1234)
@@ -231,7 +249,27 @@ class StrengthLabTests(unittest.TestCase):
     def test_no_legal_move_result_is_from_candidate_perspective(self):
         a = FakeEngine("A", move="none")
         b = FakeEngine("B", move="none")
+        a.last_search_info = [{
+            "depth": 7, "seldepth": 9, "score_type": "cp", "score_value": 23,
+            "pv": ["11-15"], "multipv": 1,
+        }]
+        a.last_search_stats = {"negamax_nodes": 123}
+        traced = lab.play_game(
+            a, b, [], True, 1, 1, 100, None, 200, capture_search_trace=True,
+        )
+        self.assertEqual(traced.result, 0.0)
+        self.assertEqual(len(traced.search_trace), 1)
+        position = traced.search_trace[0]
+        self.assertEqual(position["ply"], 0)
+        self.assertEqual(position["side_to_move"], "B")
+        self.assertTrue(position["a_to_move"])
+        self.assertEqual(position["bestmove"], "none")
+        self.assertEqual(position["position_fen"], "B:W21,22,23:B1,2,3")
+        self.assertEqual(position["iterations"][0]["score_value"], 23)
+        self.assertEqual(position["search_stats"], {"negamax_nodes": 123})
+
         result = lab.play_game(a, b, [], True, 1, 1, 100, None, 200)
+        self.assertIsNone(result.search_trace)
         self.assertEqual(result.result, 0.0)
         self.assertEqual(result.termination, "no-legal-move")
 
@@ -391,6 +429,10 @@ class StrengthLabTests(unittest.TestCase):
                         print("legalmoves 11-15", flush=True)
                     elif command.startswith("go "):
                         print(
+                            "info depth 8 seldepth 10 score cp 42 nodes 1234 nps 5678 time 9 pv 11-15 22-18",
+                            flush=True,
+                        )
+                        print(
                             "info string searchstats "
                             + " ".join(f"{key}={index + 1}" for index, key in enumerate(["negamax_nodes","qsearch_nodes","tt_probes","tt_hits","tt_cutoffs","q_tt_probes","q_tt_hits","q_tt_cutoffs","move_nodes","generated_moves","searched_moves","beta_cutoffs","first_move_cutoffs","cutoff_index_sum","cutoffs_2_3","cutoffs_4_7","cutoffs_8_plus","quiet_beta_cutoffs","tactical_beta_cutoffs","tt_move_first","tt_move_searched","tt_move_cutoffs","lmr_attempts","lmr_researches","lmr_deeper_researches","lmr_shallower_researches","lmp_prunes","futility_prunes","lmr_history_prunes","lmr_futility_prunes","qsearch_move_nodes","qsearch_generated_moves","qsearch_searched_moves","qsearch_beta_cutoffs"])),
                             flush=True,
@@ -410,6 +452,12 @@ class StrengthLabTests(unittest.TestCase):
                 self.assertEqual(engine.validate_position([]), (0, 0))
                 self.assertEqual(engine.legal_moves(), ["11-15"])
                 self.assertEqual(engine.bestmove([], 10, None), "11-15")
+                self.assertEqual(engine.last_search_info, [{
+                    "depth": 8, "seldepth": 10, "score_type": "cp", "score_value": 42,
+                    "nodes": 1234, "nps": 5678, "time_ms": 9,
+                    "pv": ["11-15", "22-18"], "multipv": 1,
+                }])
+                self.assertEqual(engine.last_search_stats["negamax_nodes"], 1)
                 self.assertEqual(engine.search_telemetry["searches"], 1)
                 self.assertEqual(engine.search_telemetry["negamax_nodes"], 1)
                 self.assertEqual(engine.search_telemetry["qsearch_nodes"], 2)
