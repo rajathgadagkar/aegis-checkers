@@ -208,6 +208,18 @@ The book source currently contains 60 `add_line` definitions and yields 236 dist
 
 Each opening is played twice with colours reversed. The runner records every game, checks every replayed move through the referee, handles no-legal-move losses, threefold repetition and the 80-quiet-ply draw rule, and writes JSONL game records plus a JSON summary. Engine response timeouts are treated as forfeits. Use `--nodes 50000` instead of `--movetime-ms 100` for node-limited experiments.
 
+For position-level search diagnosis, add `--trace-search` to a run. Each game record then includes the FEN and PDN prefix before each searched move, the engine to move, the chosen move, all completed iterative-deepening root scores/PVs, and that search's aggregate counters. This is opt-in because traced JSONL files can be substantially larger than ordinary match logs.
+
+Triage the resulting log with:
+
+```bash
+python3 scripts/analyse_search_failures.py results/search-trace.jsonl \
+  --losses-only --top 30 \
+  --output results/search-trace-triage.md
+```
+
+The report ranks adjacent-position centipawn score changes after normalizing scores to engine A's perspective. This is a screening heuristic, not proof of a blunder: adjacent positions may have been searched by different engine configurations and at different completed depths. Re-analyze both FENs using both configurations with the same node budget before attributing a swing to a search or evaluation defect.
+
 The default `baseline` suite contains 14 curated two-ply lines. `--opening-suite extended` uses 32 curated two-ply lines. For broader opening diversity, `--opening-suite book` extracts every distinct even-ply prefix from the complete lines in `src/book.cpp`. The runner validates every selected book prefix through the candidate referee before the first game begins. It uses a seeded shuffle without replacement per round and logs the selected suite and the distinct-opening count:
 
 ```bash
@@ -277,6 +289,8 @@ Every opening prefix is replayed by the current candidate referee before the tou
 The report includes the candidate's overall game score and Elo conversion. The opening-group confidence interval and approximate likelihood of superiority are exploratory diagnostics computed after grouping repeated match sets by distinct opening line. They are **not a calibrated engine Elo confidence interval** and should not be used as a release-strength claim; draw-heavy checkers results and a small curated opening sample require a larger, independently validated gauntlet.
 
 The legacy `scripts/match.py` and `scripts/pmatch.py` runners remain available for older workflows.
+
+For search profiling, each completed UCI `go` emits an `info string searchstats` record. It reports TT probe/hit/cutoff rates, TT move ordering, move-index beta cutoffs, searched versus generated moves, LMR re-searches, and pruning counts. `scripts/strength_lab.py` captures these records and aggregates them per engine in a `search_telemetry` JSONL record and the summary JSON. Engines without this optional record remain supported.
 
 ---
 

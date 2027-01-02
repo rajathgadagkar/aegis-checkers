@@ -71,6 +71,45 @@ class EngineProtocolError(StrengthLabError):
     pass
 
 
+SEARCH_STATS_KEYS = (
+    "negamax_nodes",
+    "qsearch_nodes",
+    "tt_probes",
+    "tt_hits",
+    "tt_cutoffs",
+    "q_tt_probes",
+    "q_tt_hits",
+    "q_tt_cutoffs",
+    "move_nodes",
+    "generated_moves",
+    "searched_moves",
+    "beta_cutoffs",
+    "first_move_cutoffs",
+    "cutoff_index_sum",
+    "cutoffs_2_3",
+    "cutoffs_4_7",
+    "cutoffs_8_plus",
+    "quiet_beta_cutoffs",
+    "tactical_beta_cutoffs",
+    "tt_move_first",
+    "tt_move_searched",
+    "tt_move_cutoffs",
+    "lmr_attempts",
+    "lmr_researches",
+    "lmr_deeper_researches",
+    "lmr_shallower_researches",
+    "lmp_prunes",
+    "futility_prunes",
+    "lmr_history_prunes",
+    "lmr_futility_prunes",
+    "qsearch_move_nodes",
+    "qsearch_generated_moves",
+    "qsearch_searched_moves",
+    "qsearch_beta_cutoffs",
+)
+
+
+
 def _git_output(repository_root: Path, *arguments: str) -> Optional[str]:
     """Run a bounded, read-only Git query; return None outside a usable checkout."""
     try:
@@ -160,6 +199,7 @@ class GameResult:
     final_fen: str
     termination: str
     moves: list[str]
+    search_trace: Optional[list[dict[str, Any]]] = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -373,6 +413,78 @@ def summarize(results: Sequence[GameResult]) -> Summary:
     )
 
 
+def parse_search_stats_line(line: str) -> Optional[dict[str, int]]:
+    """Parse one machine-readable search telemetry line emitted after a UCI search."""
+    prefix = "info string searchstats "
+    if not line.startswith(prefix):
+        return None
+    parsed: dict[str, int] = {}
+    for token in line[len(prefix):].split():
+        if "=" not in token:
+            continue
+        key, value = token.split("=", 1)
+        if key in SEARCH_STATS_KEYS:
+            try:
+                parsed[key] = int(value)
+            except ValueError as exc:
+                raise EngineProtocolError(
+                    f"Malformed search counter in line: {line!r}"
+                ) from exc
+    if any(key not in parsed for key in SEARCH_STATS_KEYS):
+        raise EngineProtocolError(f"Incomplete search telemetry line: {line!r}")
+    if any(parsed[key] < 0 for key in SEARCH_STATS_KEYS):
+        raise EngineProtocolError(f"Negative search counter in line: {line!r}")
+    return parsed
+
+def parse_search_info_line(line: str) -> Optional[dict[str, Any]]:
+    """Parse one completed root-iteration UCI info line."""
+    if not line.startswith("info depth "):
+        return None
+
+    tokens = line.split()
+    parsed: dict[str, Any] = {}
+    integer_fields = {
+        "depth": "depth",
+        "seldepth": "seldepth",
+        "multipv": "multipv",
+        "nodes": "nodes",
+        "nps": "nps",
+        "tbhits": "tbhits",
+        "time": "time_ms",
+    }
+    index = 1
+    while index < len(tokens):
+        token = tokens[index]
+        if token in integer_fields:
+            if index + 1 >= len(tokens):
+                raise EngineProtocolError(f"Missing value for {token!r} in UCI info line: {line!r}")
+            try:
+                parsed[integer_fields[token]] = int(tokens[index + 1])
+            except ValueError as exc:
+                raise EngineProtocolError(f"Malformed {token!r} in UCI info line: {line!r}") from exc
+            index += 2
+        elif token == "score":
+            if index + 2 >= len(tokens) or tokens[index + 1] not in {"cp", "mate"}:
+                raise EngineProtocolError(f"Malformed score in UCI info line: {line!r}")
+            try:
+                parsed["score_type"] = tokens[index + 1]
+                parsed["score_value"] = int(tokens[index + 2])
+            except ValueError as exc:
+                raise EngineProtocolError(f"Malformed score value in UCI info line: {line!r}") from exc
+            index += 3
+        elif token == "pv":
+            parsed["pv"] = tokens[index + 1:]
+            break
+        else:
+            index += 1
+
+    if "depth" not in parsed or "score_type" not in parsed:
+        return None
+    parsed.setdefault("seldepth", parsed["depth"])
+    parsed.setdefault("multipv", 1)
+    return parsed
+
+
 class EngineProcess:
     """Line-oriented UCI wrapper with bounded waits and EOF detection."""
 
@@ -389,6 +501,12 @@ class EngineProcess:
         self.engine_name: Optional[str] = None
         self.engine_author: Optional[str] = None
         self.startup_info: list[str] = []
+        self.search_telemetry: dict[str, int] = {
+            "searches": 0,
+            **{key: 0 for key in SEARCH_STATS_KEYS},
+        }
+        self.last_search_info: list[dict[str, Any]] = []
+        self.last_search_stats: Optional[dict[str, int]] = None
         self._closed = False
         self._lines: queue.Queue[Optional[str]] = queue.Queue()
         self._write_lock = threading.Lock()
@@ -516,12 +634,27 @@ class EngineProcess:
         return line.split()[1:]
 
     def bestmove(self, moves: Sequence[str], movetime_ms: Optional[int], nodes: Optional[int]) -> str:
+        self.last_search_info = []
+        self.last_search_stats = None
         command = "position startpos"
         if moves:
             command += " moves " + " ".join(moves)
         self.send(command)
         self.send(f"go nodes {nodes}" if nodes is not None else f"go movetime {movetime_ms}")
-        line = self._read_until(lambda item: item.startswith("bestmove "), self.timeout, "bestmove")
+
+        def capture_search_stats(item: str) -> bool:
+            info = parse_search_info_line(item)
+            if info is not None:
+                self.last_search_info.append(info)
+            parsed = parse_search_stats_line(item)
+            if parsed is not None:
+                self.last_search_stats = parsed
+                self.search_telemetry["searches"] += 1
+                for key in SEARCH_STATS_KEYS:
+                    self.search_telemetry[key] += parsed[key]
+            return item.startswith("bestmove ")
+
+        line = self._read_until(capture_search_stats, self.timeout, "bestmove")
         tokens = line.split()
         if len(tokens) < 2:
             raise EngineProtocolError(f"{self.label} malformed bestmove line: {line!r}")
@@ -640,20 +773,26 @@ def _candidate_to_move(a_is_black: bool, side: str) -> bool:
 def _game_result(
     pair: int, game: int, opening: Sequence[str], a_is_black: bool, result: float,
     plies: int, final_fen: str, termination: str, moves: Sequence[str],
+    search_trace: Optional[list[dict[str, Any]]] = None,
 ) -> GameResult:
     outcome = "win" if result == 1.0 else "draw" if result == 0.5 else "loss"
     return GameResult(
         pair, game, list(opening), "black" if a_is_black else "white",
-        result, outcome, plies, final_fen, termination, list(moves),
+        result, outcome, plies, final_fen, termination, list(moves), search_trace,
     )
 
 
 def play_game(
     engine_a: EngineProcess, engine_b: EngineProcess, opening: Sequence[str],
     a_is_black: bool, pair: int, game: int, movetime_ms: Optional[int],
-    nodes: Optional[int], max_plies: int,
+    nodes: Optional[int], max_plies: int, capture_search_trace: bool = False,
 ) -> GameResult:
-    """Play one game; the returned score is always from engine A's perspective."""
+    """Play one game; optionally retain one root-search trace per played position."""
+    search_trace: Optional[list[dict[str, Any]]] = [] if capture_search_trace else None
+
+    def finish(*args: Any) -> GameResult:
+        return _game_result(*args, search_trace=search_trace)
+
     engine_a.new_game()
     engine_b.new_game()
     moves: list[str] = []
@@ -697,36 +836,49 @@ def play_game(
         try:
             move = to_move.bestmove(moves, movetime_ms, nodes)
         except EngineTimeout:
-            return _game_result(
+            return finish(
                 pair, game, opening, a_is_black, 0.0 if a_to_move else 1.0,
                 len(moves), current.raw, f"timeout:{to_move.label}", moves,
             )
         except EngineExited:
-            return _game_result(
+            return finish(
                 pair, game, opening, a_is_black, 0.0 if a_to_move else 1.0,
                 len(moves), current.raw, f"engine-exit:{to_move.label}", moves,
             )
 
+        if search_trace is not None:
+            search_trace.append({
+                "ply": len(moves),
+                "side_to_move": current.side,
+                "engine": to_move.label,
+                "a_to_move": a_to_move,
+                "position_fen": current.raw,
+                "moves_before": list(moves),
+                "bestmove": move,
+                "iterations": list(getattr(to_move, "last_search_info", [])),
+                "search_stats": getattr(to_move, "last_search_stats", None),
+            })
+
         if move == "none":
-            return _game_result(
+            return finish(
                 pair, game, opening, a_is_black, 0.0 if a_to_move else 1.0,
                 len(moves), current.raw, "no-legal-move", moves,
             )
 
         # Confirm the player has a legal move before claiming a draw at this node.
         if current.quiet_plies >= 80:
-            return _game_result(
+            return finish(
                 pair, game, opening, a_is_black, 0.5, len(moves), current.raw,
                 "forty-move-rule", moves,
             )
         if current.quiet_plies >= 4 and seen.get(current.repetition_key, 0) >= 3:
-            return _game_result(
+            return finish(
                 pair, game, opening, a_is_black, 0.5, len(moves), current.raw,
                 "threefold-repetition", moves,
             )
 
         if len(moves) >= max_plies:
-            return _game_result(
+            return finish(
                 pair, game, opening, a_is_black, 0.5, len(moves), current.raw,
                 "max-plies-adjudication", moves,
             )
@@ -734,14 +886,14 @@ def play_game(
         moves.append(move)
         applied, expected = referee.validate_position(moves)
         if applied != expected:
-            return _game_result(
+            return finish(
                 pair, game, opening, a_is_black, 0.0 if a_to_move else 1.0,
                 len(moves) - 1, current.raw, f"illegal-move:{to_move.label}:{move}",
                 moves[:-1],
             )
         next_state = referee.position_fen(moves)
         if next_state.side != expected_side(len(moves)):
-            return _game_result(
+            return finish(
                 pair, game, opening, a_is_black, 0.0 if a_to_move else 1.0,
                 len(moves) - 1, current.raw, f"illegal-move:{to_move.label}:{move}",
                 moves[:-1],
@@ -749,7 +901,7 @@ def play_game(
 
         current = next_state
         seen[current.repetition_key] = seen.get(current.repetition_key, 0) + 1
-    return _game_result(
+    return finish(
         pair, game, opening, a_is_black, 0.5, len(moves), current.raw,
         "max-plies-adjudication", moves,
     )
@@ -796,6 +948,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--label-a", help="human-readable candidate revision label recorded in metadata")
     parser.add_argument("--label-b", help="human-readable incumbent revision label recorded in metadata")
     parser.add_argument("--max-plies", type=int, default=200, help="maximum total plies before draw")
+    parser.add_argument(
+        "--trace-search", action="store_true",
+        help="embed per-ply FEN, iterative-deepening scores/PVs, and search counters in each game record",
+    )
     parser.add_argument("--opt-a", action="append", default=None, metavar="NAME=VALUE")
     parser.add_argument("--opt-b", action="append", default=None, metavar="NAME=VALUE")
     parser.add_argument("--output", default="strength-lab.jsonl", help="per-game JSONL output")
@@ -929,6 +1085,7 @@ def run(args: argparse.Namespace) -> Optional[Summary]:
                 "seed": args.seed,
                 "movetime_ms": args.movetime_ms if args.nodes is None else None,
                 "nodes": args.nodes, "max_plies": args.max_plies,
+                "trace_search": args.trace_search,
             }
             stream.write(json.dumps(metadata, sort_keys=True) + "\n")
             stream.flush()
@@ -939,7 +1096,7 @@ def run(args: argparse.Namespace) -> Optional[Summary]:
                     result = play_game(
                         engine_a, engine_b, opening, a_is_black, pair_index,
                         game_number, args.movetime_ms if args.nodes is None else None,
-                        args.nodes, args.max_plies,
+                        args.nodes, args.max_plies, capture_search_trace=args.trace_search,
                     )
                     results.append(result)
                     stream.write(json.dumps({"type": "game", **result.to_dict()}, sort_keys=True) + "\n")
@@ -951,7 +1108,20 @@ def run(args: argparse.Namespace) -> Optional[Summary]:
                     )
 
             summary = summarize(results)
-            payload = {"type": "summary", **summary.to_dict(), "run_metadata": metadata}
+            search_telemetry = {
+                "engine_a": dict(engine_a.search_telemetry),
+                "engine_b": dict(engine_b.search_telemetry),
+            }
+            stream.write(json.dumps(
+                {"type": "search_telemetry", **search_telemetry}, sort_keys=True
+            ) + "\n")
+            stream.flush()
+            payload = {
+                "type": "summary",
+                **summary.to_dict(),
+                "search_telemetry": search_telemetry,
+                "run_metadata": metadata,
+            }
             stream.write(json.dumps(payload, sort_keys=True) + "\n")
             stream.flush()
             summary_path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
