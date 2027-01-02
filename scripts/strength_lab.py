@@ -791,7 +791,7 @@ def play_game(
     search_trace: Optional[list[dict[str, Any]]] = [] if capture_search_trace else None
 
     def finish(*args: Any) -> GameResult:
-        return finish(*args, search_trace=search_trace)
+        return _game_result(*args, search_trace=search_trace)
 
     engine_a.new_game()
     engine_b.new_game()
