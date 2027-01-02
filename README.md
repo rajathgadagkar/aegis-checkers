@@ -278,6 +278,8 @@ The report includes the candidate's overall game score and Elo conversion. The o
 
 The legacy `scripts/match.py` and `scripts/pmatch.py` runners remain available for older workflows.
 
+For search profiling, each completed UCI `go` emits an `info string searchstats` record. It reports TT probe/hit/cutoff rates, TT move ordering, move-index beta cutoffs, searched versus generated moves, LMR re-searches, and pruning counts. `scripts/strength_lab.py` captures these records and aggregates them per engine in a `search_telemetry` JSONL record and the summary JSON. Engines without this optional record remain supported.
+
 ---
 
 ## Web Playground, Analysis &amp; Exact Solver Studio (`v2.4.0`)

@@ -296,6 +296,44 @@ void UCIEngine::handle_go(const std::string& args) {
     Board search_board = board_;
     search_thread_ = std::thread([this, search_board, limits]() mutable {
         SearchResult res = searcher_.search(search_board, limits);
+        const SearchStats& stats = res.search_stats;
+        std::ostringstream stats_line;
+        stats_line << "info string searchstats"
+                   << " negamax_nodes=" << stats.negamax_nodes
+                   << " qsearch_nodes=" << stats.qsearch_nodes
+                   << " tt_probes=" << stats.tt_probes
+                   << " tt_hits=" << stats.tt_hits
+                   << " tt_cutoffs=" << stats.tt_cutoffs
+                   << " q_tt_probes=" << stats.q_tt_probes
+                   << " q_tt_hits=" << stats.q_tt_hits
+                   << " q_tt_cutoffs=" << stats.q_tt_cutoffs
+                   << " move_nodes=" << stats.move_nodes
+                   << " generated_moves=" << stats.generated_moves
+                   << " searched_moves=" << stats.searched_moves
+                   << " beta_cutoffs=" << stats.beta_cutoffs
+                   << " first_move_cutoffs=" << stats.first_move_cutoffs
+                   << " cutoff_index_sum=" << stats.cutoff_index_sum
+                   << " cutoffs_2_3=" << stats.cutoffs_2_3
+                   << " cutoffs_4_7=" << stats.cutoffs_4_7
+                   << " cutoffs_8_plus=" << stats.cutoffs_8_plus
+                   << " quiet_beta_cutoffs=" << stats.quiet_beta_cutoffs
+                   << " tactical_beta_cutoffs=" << stats.tactical_beta_cutoffs
+                   << " tt_move_first=" << stats.tt_move_first
+                   << " tt_move_searched=" << stats.tt_move_searched
+                   << " tt_move_cutoffs=" << stats.tt_move_cutoffs
+                   << " lmr_attempts=" << stats.lmr_attempts
+                   << " lmr_researches=" << stats.lmr_researches
+                   << " lmr_deeper_researches=" << stats.lmr_deeper_researches
+                   << " lmr_shallower_researches=" << stats.lmr_shallower_researches
+                   << " lmp_prunes=" << stats.lmp_prunes
+                   << " futility_prunes=" << stats.futility_prunes
+                   << " lmr_history_prunes=" << stats.lmr_history_prunes
+                   << " lmr_futility_prunes=" << stats.lmr_futility_prunes
+                   << " qsearch_move_nodes=" << stats.qsearch_move_nodes
+                   << " qsearch_generated_moves=" << stats.qsearch_generated_moves
+                   << " qsearch_searched_moves=" << stats.qsearch_searched_moves
+                   << " qsearch_beta_cutoffs=" << stats.qsearch_beta_cutoffs;
+        println(stats_line.str());
         println("bestmove " + res.best_move.to_pdn());
     });
 }
