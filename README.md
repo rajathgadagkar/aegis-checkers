@@ -208,6 +208,18 @@ The book source currently contains 60 `add_line` definitions and yields 236 dist
 
 Each opening is played twice with colours reversed. The runner records every game, checks every replayed move through the referee, handles no-legal-move losses, threefold repetition and the 80-quiet-ply draw rule, and writes JSONL game records plus a JSON summary. Engine response timeouts are treated as forfeits. Use `--nodes 50000` instead of `--movetime-ms 100` for node-limited experiments.
 
+For position-level search diagnosis, add `--trace-search` to a run. Each game record then includes the FEN and PDN prefix before each searched move, the engine to move, the chosen move, all completed iterative-deepening root scores/PVs, and that search's aggregate counters. This is opt-in because traced JSONL files can be substantially larger than ordinary match logs.
+
+Triage the resulting log with:
+
+```bash
+python3 scripts/analyse_search_failures.py results/search-trace.jsonl \
+  --losses-only --top 30 \
+  --output results/search-trace-triage.md
+```
+
+The report ranks adjacent-position centipawn score changes after normalizing scores to engine A's perspective. This is a screening heuristic, not proof of a blunder: adjacent positions may have been searched by different engine configurations and at different completed depths. Re-analyze both FENs using both configurations with the same node budget before attributing a swing to a search or evaluation defect.
+
 The default `baseline` suite contains 14 curated two-ply lines. `--opening-suite extended` uses 32 curated two-ply lines. For broader opening diversity, `--opening-suite book` extracts every distinct even-ply prefix from the complete lines in `src/book.cpp`. The runner validates every selected book prefix through the candidate referee before the first game begins. It uses a seeded shuffle without replacement per round and logs the selected suite and the distinct-opening count:
 
 ```bash
