@@ -706,6 +706,10 @@ int Searcher::negamax(Worker& w, Board& b, int depth, int alpha, int beta, int p
             caps_tried[caps_count++] = m;
         }
 
+        if (tte.hit && tte.move_packed != 0 && m.packed() == tte.move_packed) {
+            ++w.search_stats.tt_move_searched;
+        }
+
         const uint64_t nodes_before = is_root ? w.nodes.load(std::memory_order_relaxed) : 0;
 
         w.move_stack[ply] = m;
@@ -754,9 +758,6 @@ int Searcher::negamax(Worker& w, Board& b, int depth, int alpha, int beta, int p
             }
 
             if (R > 0) ++w.search_stats.lmr_attempts;
-            if (tte.hit && tte.move_packed != 0 && m.packed() == tte.move_packed) {
-                ++w.search_stats.tt_move_searched;
-            }
 
             // Null-window scout search
             score = -negamax(w, b, lmr_d, -alpha - 1, -alpha, ply + 1, true, true,

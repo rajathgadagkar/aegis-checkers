@@ -1033,7 +1033,7 @@ def run(args: argparse.Namespace) -> Optional[Summary]:
             }
             stream.write(json.dumps(
                 {"type": "search_telemetry", **search_telemetry}, sort_keys=True
-            ) + "\\n")
+            ) + "\n")
             stream.flush()
             payload = {
                 "type": "summary",
