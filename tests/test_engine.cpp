@@ -391,6 +391,20 @@ int main() {
         CHECK(!r.best_move.is_null(), "Lazy SMP 2-thread search returns valid move");
         CHECK(r.depth == 8, "search reached depth 8");
         CHECK(r.nodes > 100, "search visited nodes");
+        CHECK(r.search_stats.negamax_nodes > 0,
+              "search telemetry counts negamax nodes");
+        CHECK(r.search_stats.qsearch_nodes > 0,
+              "search telemetry counts qsearch nodes");
+        CHECK(r.search_stats.generated_moves >= r.search_stats.searched_moves,
+              "generated move count covers searched move count");
+        CHECK(r.search_stats.tt_hits <= r.search_stats.tt_probes,
+              "TT hit count does not exceed probes");
+        CHECK(r.search_stats.tt_cutoffs <= r.search_stats.tt_hits,
+              "TT cutoff count does not exceed hits");
+        CHECK(r.search_stats.first_move_cutoffs <= r.search_stats.beta_cutoffs,
+              "first-move cutoffs are a subset of beta cutoffs");
+        CHECK(r.search_stats.lmr_researches <= r.search_stats.lmr_attempts,
+              "LMR re-searches are a subset of LMR attempts");
 
         // Node limits cover aggregate Lazy SMP work, not just the primary
         // search worker. The tolerance accounts for periodic stop polling.
